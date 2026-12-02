@@ -53,7 +53,7 @@ Anime RSS（中文名：番剧订阅）是一个运行在飞牛 fnOS 上的新�
 
 ### 从 Releases 安装
 
-1. 打开 GitHub Releases，下载最新的 `animerss.fpk`。
+1. 打开 [GitHub Releases](https://github.com/Enfana5780/Anime-rss/releases/latest)，下载最新的 `animerss.fpk`。
 2. 在飞牛 fnOS 应用中心选择「手动安装」，上传 FPK。
 3. 安装完成后，在应用设置中授权一个用于保存番剧的文件夹。
 4. 打开「番剧订阅」，进入「设置 → 常规」，选择保存根目录并保存。
