@@ -1,0 +1,33 @@
+[
+  {
+    "stepTitle": "卸载番剧订阅",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载不会删除你已下载的视频文件。请选择如何处理应用数据（数据库、订阅、日志、代理配置）。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_data_action",
+        "label": "应用数据",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留数据（推荐，重新安装可恢复）",
+            "value": "keep"
+          },
+          {
+            "label": "删除全部应用数据（不可恢复）",
+            "value": "delete"
+          }
+        ],
+        "rules": [
+          {
+            "required": true,
+            "message": "请选择数据保留选项"
+          }
+        ]
+      }
+    ]
+  }
+]

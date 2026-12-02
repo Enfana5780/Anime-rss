@@ -1,0 +1,16 @@
+#!/bin/bash
+set -u
+# Only application data is removed. Downloaded video files are never touched.
+if [ "${wizard_data_action:-keep}" = "delete" ]; then
+  VAR="${TRIM_PKGVAR:-}"
+  case "$VAR" in
+    /var/apps/*|/vol*/@appdata/*)
+      rm -rf "$VAR"
+      ;;
+    *)
+      echo "拒绝删除异常路径: $VAR" >&2
+      exit 1
+      ;;
+  esac
+fi
+exit 0

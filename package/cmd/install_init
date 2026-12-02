@@ -1,0 +1,9 @@
+#!/bin/bash
+set -u
+VAR="${TRIM_PKGVAR:-/tmp/animerss}"
+mkdir -p "$VAR" "$VAR/data" "$VAR/covers" "$VAR/logs" "$VAR/mihomo" "$VAR/run" "$VAR/backup"
+chmod 700 "$VAR" "$VAR/data" 2>/dev/null || true
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ] && id "$TRIM_USERNAME" >/dev/null 2>&1; then
+  chown -R "$TRIM_USERNAME:${TRIM_GROUPNAME:-$TRIM_USERNAME}" "$VAR"
+fi
+exit 0

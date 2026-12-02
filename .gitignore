@@ -1,0 +1,34 @@
+# macOS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local environment, logs and temporary files
+.env
+.env.*
+*.log
+logs/
+tmp/
+coverage.out
+
+# Go build output
+server/animerss-server
+
+# Node / Vite
+node_modules/
+web/dist/
+dist/
+
+# fnOS build output (download with scripts/fetch-mihomo.sh and scripts/build.sh)
+package/app/bin/
+package/app/www/
+package/*.fpk
+
+# Runtime data must never be committed
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.bak

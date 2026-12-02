@@ -1,0 +1,18 @@
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.torrent binary
+*.gz binary
+*.fpk binary
+*.metadb binary
+
+# Keep captured pages byte-stable so parser fixtures do not churn.
+fixtures/** -text -whitespace

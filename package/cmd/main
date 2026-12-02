@@ -1,0 +1,101 @@
+#!/bin/bash
+# Anime RSS / 番剧订阅 lifecycle entry for fnOS.
+set -u
+
+APP_NAME="animerss"
+LOG_DIR="${TRIM_PKGVAR:-/tmp}/logs"
+RUN_DIR="${TRIM_PKGVAR:-/tmp}/run"
+PID_FILE="${RUN_DIR}/${APP_NAME}.pid"
+SOCKET_FILE="${TRIM_APPDEST:-/tmp}/app.sock"
+LOG_FILE="${LOG_DIR}/launcher.log"
+BIN="${TRIM_APPDEST:-.}/bin/animerss-server"
+
+mkdir -p "$LOG_DIR" "$RUN_DIR" 2>/dev/null || true
+
+fail() {
+  if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+    echo "$1" > "$TRIM_TEMP_LOGFILE"
+  fi
+  echo "$1" >&2
+  exit 1
+}
+
+is_running() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid
+  pid=$(head -n 1 "$PID_FILE" 2>/dev/null | tr -d '[:space:]')
+  [ -n "$pid" ] || return 1
+  if kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$PID_FILE"
+  return 1
+}
+
+start() {
+  if is_running; then
+    return 0
+  fi
+  [ -x "$BIN" ] || fail "后端程序不存在或不可执行：$BIN"
+  [ -f "${TRIM_APPDEST:-.}/www/index.html" ] || fail "前端资源不存在，请重新安装完整应用包"
+  cd "${TRIM_APPDEST:-.}" || fail "无法进入应用目录"
+  rm -f "$SOCKET_FILE"
+  echo "$(date '+%F %T') starting $APP_NAME (run-as=${TRIM_RUN_USERNAME:-unknown})" >> "$LOG_FILE"
+  nohup "$BIN" >> "$LOG_FILE" 2>&1 &
+  local pid=$!
+  echo "$pid" > "$PID_FILE"
+  local waited=0
+  while [ $waited -lt 20 ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f "$PID_FILE"
+      fail "后端启动失败，请查看 $LOG_FILE"
+    fi
+    if [ -S "$SOCKET_FILE" ] || [ -n "${ANIMERSS_LISTEN:-}" ]; then
+      return 0
+    fi
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  return 0
+}
+
+stop() {
+  if [ ! -f "$PID_FILE" ]; then
+    rm -f "$SOCKET_FILE"
+    return 0
+  fi
+  local pid
+  pid=$(head -n 1 "$PID_FILE" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    local waited=0
+    while kill -0 "$pid" 2>/dev/null && [ $waited -lt 30 ]; do
+      sleep 0.5
+      waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$PID_FILE" "$SOCKET_FILE"
+  echo "$(date '+%F %T') stopped $APP_NAME" >> "$LOG_FILE"
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    start
+    ;;
+  stop)
+    stop
+    ;;
+  status)
+    if is_running; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    exit 1
+    ;;
+esac

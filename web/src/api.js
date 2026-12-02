@@ -1,0 +1,73 @@
+const BASE = import.meta.env.VITE_API_BASE || '/app/animerss/api'
+
+async function request(path, options = {}) {
+  const opts = { ...options, headers: { ...(options.headers || {}) } }
+  opts.headers['X-Requested-With'] = 'XMLHttpRequest'
+  if (opts.body && typeof opts.body !== 'string' && !(opts.body instanceof FormData)) {
+    opts.body = JSON.stringify(opts.body)
+    opts.headers['Content-Type'] = 'application/json'
+  }
+  const res = await fetch(BASE + path, opts)
+  const text = await res.text()
+  let data = null
+  try { data = text ? JSON.parse(text) : null } catch { data = text }
+  if (!res.ok) {
+    const err = new Error(data?.message || data?.error || `请求失败 (${res.status})`)
+    err.status = res.status
+    err.data = data
+    throw err
+  }
+  return data
+}
+
+export const api = {
+  get: (p) => request(p),
+  post: (p, body) => request(p, { method: 'POST', body }),
+  put: (p, body) => request(p, { method: 'PUT', body }),
+  del: (p) => request(p, { method: 'DELETE' }),
+}
+
+export function formatTime(value) {
+  if (!value) return '—'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function formatSize(bytes) {
+  if (!bytes) return '—'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let i = 0
+  let n = Number(bytes)
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+  return `${n.toFixed(n >= 10 || i === 0 ? 0 : 1)} ${units[i]}`
+}
+
+export function coverURL(id) {
+  return `${BASE}/covers/${id}`
+}
+
+export const statusText = {
+  airing: '连载中',
+  hiatus: '疑似停更',
+  finished: '已完结',
+  archived: '已归档',
+}
+
+export const scheduleText = {
+  DAILY: '日常',
+  ARMED: '高频窗口',
+  MISSED: '本周停更',
+  FOUND: '本周已更新',
+  HIATUS: '疑似停更',
+}
+
+export const downloadStatusText = {
+  pending: '待推送',
+  sent: '已推送',
+  failed: '失败',
+  skipped: '跳过',
+  duplicate: '重复',
+  completed: '已完成',
+}

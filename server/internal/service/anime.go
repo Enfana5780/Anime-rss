@@ -1,0 +1,396 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/Enfana5780/anime-rss/internal/metadata"
+	"github.com/Enfana5780/anime-rss/internal/model"
+	"github.com/Enfana5780/anime-rss/internal/sources"
+	"github.com/Enfana5780/anime-rss/internal/titleparser"
+	"github.com/Enfana5780/anime-rss/internal/util"
+)
+
+func (a *App) GetAnimeDetail(ctx context.Context, id int64, force bool) (*model.Anime, error) {
+	an, err := a.DB.GetAnime(id)
+	if err != nil {
+		return nil, err
+	}
+	if an.MikanBangumiID > 0 {
+		page, fresh, err := a.fetchMikanPage(ctx, an.MikanBangumiID, force)
+		if err != nil {
+			a.Log.Warnf("mikan page %d: %v", an.MikanBangumiID, err)
+		} else if page != nil {
+			if page.Title != "" {
+				an.Title = page.Title
+			}
+			if page.CoverURL != "" && an.CoverURL == "" {
+				an.CoverURL = page.CoverURL
+			}
+			if page.WeekdayJST >= 0 && an.WeekdayJST < 0 {
+				an.WeekdayJST = page.WeekdayJST
+			}
+			if page.AirStart != "" && an.AirStart == "" {
+				an.AirStart = page.AirStart
+			}
+			if page.OfficialSite != "" && an.OfficialSite == "" {
+				an.OfficialSite = page.OfficialSite
+			}
+			if page.BGMSubjectID > 0 && an.BGMSubjectID == 0 {
+				if other, err := a.DB.GetAnimeByBGM(page.BGMSubjectID); err == nil && other.ID != an.ID {
+					_ = other
+				} else if err := a.DB.SetAnimeBGMID(an.ID, page.BGMSubjectID); err == nil {
+					an.BGMSubjectID = page.BGMSubjectID
+				}
+			}
+			for _, sg := range page.Subgroups {
+				_ = a.DB.UpsertSubgroup(&model.Subgroup{
+					AnimeID: an.ID, Source: "mikan", SubgroupKey: sg.Key, Name: sg.Name,
+					SourceGroupID: sg.SubgroupID, Priority: 0, LatestDate: sg.LatestDate, ItemCount: sg.ItemCount,
+				})
+				if !fresh {
+					continue
+				}
+				for i := range sg.Items {
+					it := &sg.Items[i]
+					id := an.ID
+					it.BangumiID = &id
+					it.SubgroupKey = sg.Key
+					it.SubgroupName = sg.Name
+					_, _, _ = a.DB.UpsertRSSItem(it)
+				}
+			}
+			if fresh {
+				an.LastMikanUpdate = util.NowString()
+				_ = a.DB.UpdateAnime(an)
+			}
+		}
+	}
+	// Bangumi is deliberately not fetched synchronously. On the first detail
+	// open only the air date, weekday and total episode count are fetched once
+	// in the background; subsequent opens read the local values.
+	if an.BGMSubjectID > 0 {
+		if a.scheduleBangumiMetadata(an.ID, force) {
+			an.MetadataPending = true
+		}
+	}
+	if an.CoverFile == "" && an.CoverURL != "" {
+		go func(id int64) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, _ = a.EnsureCover(ctx, id)
+		}(an.ID)
+	}
+	a.fillSubgroupItems(an)
+	if subs, err := a.DB.ListSubscriptions(); err == nil {
+		for _, sub := range subs {
+			if sub.AnimeID != nil && *sub.AnimeID == an.ID {
+				an.Subscribed = true
+				break
+			}
+		}
+	}
+	an.InArchive = an.Status == "archived"
+	return an, nil
+}
+
+func (a *App) fillSubgroupItems(an *model.Anime) {
+	sgs, _ := a.DB.ListSubgroups(an.ID)
+	for i := range sgs {
+		items, _ := a.DB.ListRSSItems(an.ID, "mikan", sgs[i].SubgroupKey, 500)
+		for j := range items {
+			items[j].SubgroupName = sgs[i].Name
+			items[j].Pushed = a.DB.ItemPushed(items[j].InfoHash)
+		}
+		sgs[i].Items = items
+	}
+	an.Subgroups = sgs
+}
+
+func (a *App) fetchMikanPage(ctx context.Context, mikanID int64, force bool) (*sources.AnimePage, bool, error) {
+	key := fmt.Sprintf("page:%d", mikanID)
+	if !force {
+		if payload, fetchedAt, _, ttl, ok := a.DB.CacheGet("mikan_page", key); ok {
+			if t, err := util.ParseTime(fetchedAt); err == nil && time.Since(t) < time.Duration(ttl)*time.Second {
+				var page sources.AnimePage
+				if json.Unmarshal([]byte(payload), &page) == nil && page.ItemsLoaded {
+					return &page, false, nil
+				}
+			}
+		}
+	}
+	adapter, err := a.Adapter("mikan")
+	if err != nil {
+		return nil, false, err
+	}
+	mp, ok := adapter.(sources.AnimePageProvider)
+	if !ok {
+		return nil, false, fmt.Errorf("不支持 Mikan 番组页")
+	}
+	page, err := mp.AnimePage(ctx, mikanID)
+	if err != nil {
+		if payload, _, _, _, ok := a.DB.CacheGet("mikan_page", key); ok {
+			var cached sources.AnimePage
+			if json.Unmarshal([]byte(payload), &cached) == nil {
+				return &cached, false, nil
+			}
+		}
+		return nil, false, err
+	}
+	if b, err := json.Marshal(page); err == nil {
+		_ = a.DB.CachePut("mikan_page", key, string(b), 31536000, "")
+	}
+	return page, true, nil
+}
+
+func (a *App) applySubject(an *model.Anime, s *metadata.Subject) {
+	if s.Name != "" {
+		an.TitleJP = s.Name
+	}
+	if s.NameCN != "" {
+		an.TitleCN = s.NameCN
+	}
+	if an.Kind == "" || an.Kind == "tv" {
+		if k := kindFromPlatform(s.Platform, s.NameCN); k != "tv" {
+			an.Kind = k
+		}
+	}
+	if an.Title == "" {
+		an.Title = an.TitleCN
+		if an.Title == "" {
+			an.Title = an.TitleJP
+		}
+	}
+	if s.Date != "" {
+		an.AirStart = s.Date
+	}
+	if s.EndDate != "" {
+		an.EndDate = s.EndDate
+	}
+	if s.TotalEpisodes > 0 {
+		an.TotalEpisodes = s.TotalEpisodes
+	}
+	if s.Summary != "" {
+		an.Summary = s.Summary
+	}
+	if s.OfficialSite != "" {
+		an.OfficialSite = s.OfficialSite
+	}
+	if s.WeekdayJST >= 0 {
+		an.WeekdayJST = s.WeekdayJST
+	}
+	if len(s.Aliases) > 0 {
+		seen := map[string]bool{}
+		for _, x := range an.Aliases {
+			seen[x] = true
+		}
+		for _, x := range s.Aliases {
+			if x != "" && !seen[x] {
+				an.Aliases = append(an.Aliases, x)
+				seen[x] = true
+			}
+		}
+	}
+	if url := s.Images["large"]; url != "" {
+		an.CoverURL = url
+	} else if url := s.Images["common"]; url != "" {
+		an.CoverURL = url
+	}
+	an.MetadataFetchedAt = util.NowString()
+}
+
+func (a *App) RefreshAnime(ctx context.Context, id int64) (*model.Anime, error) {
+	return a.GetAnimeDetail(ctx, id, true)
+}
+
+func (a *App) AnimeItems(ctx context.Context, animeID int64, sourceID, subgroup string) ([]model.RSSItem, error) {
+	an, err := a.DB.GetAnime(animeID)
+	if err != nil {
+		return nil, err
+	}
+	if sourceID == "" {
+		if an.MikanBangumiID > 0 {
+			sourceID = "mikan"
+		} else {
+			sourceID = "bangumi_moe"
+		}
+	}
+	adapter, err := a.Adapter(sourceID)
+	if err != nil {
+		return nil, err
+	}
+	params := sources.FetchParams{AnimeID: an.ID, MikanID: an.MikanBangumiID, MoeTagID: an.MoeTagID, Title: an.TitleCN, Names: animeNames(an)}
+	if subgroup != "" {
+		sgs, _ := a.DB.ListSubgroups(an.ID)
+		for _, sg := range sgs {
+			if sg.SubgroupKey == subgroup || sg.Name == subgroup || titleparser.NormalizeName(sg.Name) == subgroup {
+				params.Subgroups = append(params.Subgroups, sources.SubgroupRef{Key: sg.SubgroupKey, Name: sg.Name, SourceGroupID: sg.SourceGroupID, SubgroupID: sg.SourceGroupID})
+			}
+		}
+	}
+	items, err := adapter.FetchItems(ctx, params)
+	if err != nil {
+		if cached, derr := a.DB.ListRSSItems(an.ID, sourceID, subgroup, 200); derr == nil {
+			return cached, nil
+		}
+		return nil, err
+	}
+	seen := map[string]bool{}
+	out := make([]model.RSSItem, 0, len(items))
+	for _, it := range items {
+		if sourceID == "bangumi_moe" && an.MoeTagID == "" && !itemMatchesAnime(&it, an) {
+			continue
+		}
+		if subgroup != "" && sourceID != "mikan" && !itemMatchesSubgroup(it, subgroup) {
+			continue
+		}
+		key := it.InfoHash
+		if key == "" {
+			key = it.DedupeKey
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		it.BangumiID = &an.ID
+		if it.MoeTeamID != "" && it.SubgroupKey != "" {
+			a.DB.SaveTeamName("bangumi_moe", it.MoeTeamID, it.SubgroupKey, titleparser.NormalizeName(it.SubgroupKey))
+		}
+		id, _, err := a.DB.UpsertRSSItem(&it)
+		if err != nil {
+			continue
+		}
+		it.ID = id
+		it.Pushed = a.DB.ItemPushed(it.InfoHash)
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+func (a *App) CoverFile(animeID int64) (string, error) {
+	an, err := a.DB.GetAnime(animeID)
+	if err != nil {
+		return "", err
+	}
+	if an.CoverFile == "" {
+		return "", os.ErrNotExist
+	}
+	p := filepath.Join(a.Cfg.CoverDir, an.CoverFile)
+	if _, err := os.Stat(p); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+func animeNames(an *model.Anime) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	add(an.TitleCN)
+	add(an.Title)
+	add(an.TitleJP)
+	for _, a := range an.Aliases {
+		add(a)
+	}
+	return out
+}
+
+func (a *App) EnsureMoeTag(ctx context.Context, an *model.Anime) (string, error) {
+	if an.MoeTagID != "" {
+		return an.MoeTagID, nil
+	}
+	adapter, err := a.Adapter("bangumi_moe")
+	if err != nil {
+		return "", err
+	}
+	moe, ok := adapter.(*sources.BangumiMoe)
+	if !ok {
+		return "", fmt.Errorf("bangumi.moe 适配器不可用")
+	}
+	list, err := a.moeCurrent(ctx, moe)
+	if err == nil {
+		names := map[string]bool{}
+		for _, n := range animeNames(an) {
+			names[normalizeTitle(n)] = true
+		}
+		for _, bg := range list {
+			if names[normalizeTitle(bg.Name)] {
+				_ = a.DB.SetAnimeMoeTag(an.ID, bg.TagID)
+				an.MoeTagID = bg.TagID
+				return bg.TagID, nil
+			}
+		}
+	}
+	// Explicit search fallback.
+	for _, n := range animeNames(an) {
+		bg, err := moe.SearchBangumi(ctx, n)
+		if err == nil && bg.TagID != "" {
+			_ = a.DB.SetAnimeMoeTag(an.ID, bg.TagID)
+			an.MoeTagID = bg.TagID
+			return bg.TagID, nil
+		}
+	}
+	return "", fmt.Errorf("未能映射到 bangumi.moe 番组，请在订阅中手动填写 tag_id")
+}
+
+func (a *App) moeCurrent(ctx context.Context, moe *sources.BangumiMoe) ([]sources.MoeBangumi, error) {
+	if payload, fetchedAt, _, _, ok := a.DB.CacheGet("moe", "current"); ok {
+		if t, err := util.ParseTime(fetchedAt); err == nil && time.Since(t) < 6*time.Hour {
+			var list []sources.MoeBangumi
+			if json.Unmarshal([]byte(payload), &list) == nil {
+				return list, nil
+			}
+		}
+	}
+	list, err := moe.CurrentBangumi(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(list)
+	_ = a.DB.CachePut("moe", "current", string(b), 21600, "")
+	return list, nil
+}
+
+func normalizeTitle(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func itemMatchesSubgroup(it model.RSSItem, subgroup string) bool {
+	want := titleparser.NormalizeName(subgroup)
+	if want == "" {
+		return true
+	}
+	key := it.SubgroupKey
+	if key == "" {
+		return false
+	}
+	if titleparser.NormalizeName(key) == want {
+		return true
+	}
+	for _, part := range subgroupNames(it) {
+		n := titleparser.NormalizeName(part)
+		if n == want || strings.Contains(n, want) || strings.Contains(want, n) {
+			return true
+		}
+	}
+	return false
+}

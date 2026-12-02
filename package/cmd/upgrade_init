@@ -1,0 +1,15 @@
+#!/bin/bash
+set -u
+DIR="$(cd "$(dirname "$0")" && pwd)"
+"$DIR/main" stop >/dev/null 2>&1 || true
+VAR="${TRIM_PKGVAR:-/tmp/animerss}"
+if [ -f "$VAR/data/app.db" ]; then
+  mkdir -p "$VAR/backup"
+  stamp=$(date '+%Y%m%d%H%M%S')
+  for f in app.db app.db-wal app.db-shm; do
+    if [ -f "$VAR/data/$f" ]; then
+      cp -f "$VAR/data/$f" "$VAR/backup/$f.$stamp.bak" 2>/dev/null || true
+    fi
+  done
+fi
+exit 0
