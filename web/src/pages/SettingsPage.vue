@@ -42,7 +42,7 @@
       <div class="panel panel-pad">
         <h3 class="section-title">调度默认值</h3>
         <el-form label-width="140px">
-          <el-form-item label="日常检查时刻"><el-input v-model="form.daily_check" placeholder="12:00" style="width:120px" /></el-form-item>
+          <el-form-item label="日常检查时刻"><el-input v-model="form.daily_check" placeholder="21:00" style="width:120px" /></el-form-item>
           <el-form-item label="预计上传 T"><el-input v-model="form.default_t" placeholder="22:00" style="width:120px" /></el-form-item>
           <el-form-item label="高频间隔">
             <el-select v-model="form.high_interval_min" style="width:120px">
@@ -195,7 +195,7 @@ watch(() => route.query.tab, (v) => {
 function fillForm(settings) {
   const defaults = {
     save_root: '', movie_root: '', default_template: '${title}/Season ${seasonFormat}',
-    daily_check: '12:00', default_t: '22:00', high_interval_min: 15, hiatus_weeks: 3,
+    daily_check: '21:00', default_t: '22:00', high_interval_min: 15, hiatus_weeks: 3,
     request_timeout_sec: 15, torrent_rate_per_min: 6, log_level: 'info', theme: 'light',
     auto_switch_mirrors: false, onboarding_done: false,
     postprocess_enabled: false, rename_mode: 'pn', rename_template: '${title} - S${seasonFormat}E${episodeFormat}',

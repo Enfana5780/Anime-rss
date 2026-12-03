@@ -435,7 +435,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.6",
+		"version":       "0.4.7",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",

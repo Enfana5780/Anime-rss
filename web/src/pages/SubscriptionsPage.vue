@@ -61,7 +61,7 @@
         <el-table-column label="操作" width="140">
           <template #default="{ row }">
             <div class="sub-actions">
-              <el-button size="small" link type="primary" @click="check(row)">检查</el-button>
+              <el-button size="small" link type="primary" @click="check(row, $event)">检查</el-button>
               <el-dropdown trigger="click" @command="(cmd) => more(cmd, row)">
                 <el-button size="small" link class="more-btn">更多<el-icon><ArrowDown /></el-icon></el-button>
                 <template #dropdown>
@@ -230,7 +230,8 @@ function openAnime(id) { animeID.value = id; animeVisible.value = true }
 async function toggle(row, enabled) {
   try { await api.post(`/subscriptions/${row.id}/enable`, { enabled }); row.enabled = enabled } catch (e) { ElMessage.error(e.message) }
 }
-async function check(row) {
+async function check(row, event) {
+  event?.currentTarget?.blur()
   const loadingMsg = ElMessage({ message: '正在检查…', duration: 0 })
   try {
     const res = await api.post(`/subscriptions/${row.id}/check`, {})
@@ -336,6 +337,7 @@ onMounted(load)
 .link-title:hover { color: var(--brand); }
 .sub-actions { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .sub-actions .el-button { margin-left: 0; line-height: 1; }
+.sub-actions .el-button.is-link:focus:not(:focus-visible) { background: transparent; box-shadow: none; }
 .sub-actions .el-dropdown { display: inline-flex; align-items: center; }
 .more-btn { gap: 2px; }
 </style>
