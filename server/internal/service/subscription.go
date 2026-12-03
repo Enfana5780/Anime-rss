@@ -52,6 +52,7 @@ type CheckResult struct {
 	Message    string                 `json:"message,omitempty"`
 	State      string                 `json:"state,omitempty"`
 	NextPollAt string                 `json:"next_poll_at,omitempty"`
+	LogSkipped bool                   `json:"-"`
 }
 
 type SkippedItem struct {
@@ -358,17 +359,31 @@ func (a *App) UpdateSubscription(ctx context.Context, id int64, req Subscription
 	}
 	sch, _ := a.DB.GetSchedule(id)
 	if sch != nil {
+		oldWeekday, oldT, oldLocked := sch.WeekdayCST, sch.TCST, sch.TLocked
 		if v, ok := sub.Params["weekday_cst"].(float64); ok {
 			sch.WeekdayCST = int(v)
-		} else if anime != nil && anime.WeekdayJST >= 0 {
+		} else if sch.WeekdayCST < 0 && anime != nil && anime.WeekdayJST >= 0 {
 			sch.WeekdayCST = anime.WeekdayJST
 		}
-		if t, ok := sub.Params["t_cst"].(string); ok && t != "" {
+		if t, ok := sub.Params["t_cst"].(string); ok && t != "" && t != sch.TCST {
 			sch.TCST = t
 			sch.TLocked = true
 		}
-		// Recompute the next check from now.
-		sch.NextPollAt = util.NowString()
+		if sch.WeekdayCST != oldWeekday || sch.TCST != oldT {
+			// Only a real schedule change should move the next check. Saving
+			// a title or downloader selection must not trigger an immediate
+			// poll or lock the learned T.
+			settings := a.DB.Settings()
+			cfg := scheduler.Config{
+				Weekday: sch.WeekdayCST, T: sch.TCST,
+				HighInterval: time.Duration(settings.HighIntervalMin) * time.Minute,
+				DailyCheck:   settings.DailyCheck, HiatusWeeks: settings.HiatusWeeks,
+			}
+			res := scheduler.Compute(time.Now().In(util.CST), cfg, *sch)
+			sch.NextPollAt = util.FormatTime(res.NextPollAt)
+		} else {
+			sch.TLocked = oldLocked
+		}
 		_ = a.DB.SaveSchedule(sch)
 	}
 	return a.DB.GetSubscription(id)
@@ -519,7 +534,8 @@ func containsString(list []string, s string) bool {
 
 // ---------- Check ----------
 
-func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string) (*CheckResult, error) {
+func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string) (result *CheckResult, err error) {
+	started := time.Now()
 	a.checkMu.Lock()
 	if a.checking[subID] {
 		a.checkMu.Unlock()
@@ -537,6 +553,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	if err != nil {
 		return nil, err
 	}
+	defer func() { a.recordCheckLog(sub, trigger, started, result, err) }()
 	if sub.Schedule == nil {
 		return nil, fmt.Errorf("订阅缺少调度记录")
 	}
@@ -547,7 +564,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		return nil, nil
 	}()
 	if anime != nil && anime.Status == "archived" {
-		return &CheckResult{Message: "番组已归档，停止检查", State: sub.Schedule.State}, nil
+		return &CheckResult{Message: "番组已归档，停止检查", State: sub.Schedule.State, LogSkipped: true}, nil
 	}
 	sch := *sub.Schedule
 	prevState := sch.State
@@ -583,7 +600,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	if fetchErr != nil {
 		a.scheduleFailure(&sch, now, fetchErr)
 		go a.notifySubscription(sub, anime, "error", "检查失败："+fetchErr.Error())
-		return &CheckResult{CheckedAt: util.NowString(), Failed: 1, Message: fetchErr.Error()}, fetchErr
+		return &CheckResult{CheckedAt: util.NowString(), Failed: 1, Message: fetchErr.Error(), State: sch.State, NextPollAt: sch.NextPollAt}, fetchErr
 	}
 	if !sch.TLocked && len(sch.LearnedSamples) < 3 && (anime == nil || anime.Kind == "" || anime.Kind == "tv") {
 		if t, wd, samples, ok := learnScheduleFromItems(items); ok {
@@ -598,7 +615,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 			}
 		}
 	}
-	result := &CheckResult{CheckedAt: util.NowString(), Fetched: len(items)}
+	result = &CheckResult{CheckedAt: util.NowString(), Fetched: len(items)}
 	// Persist every fetched item so the UI can inspect the source.
 	for i := range items {
 		it := &items[i]

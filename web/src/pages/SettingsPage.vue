@@ -148,6 +148,9 @@
       <el-tab-pane label="通知" name="notifications" lazy>
         <NotificationsPage />
       </el-tab-pane>
+      <el-tab-pane label="存储与日志" name="storage" lazy>
+        <StoragePage />
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -162,11 +165,12 @@ import SourcesPage from './SourcesPage.vue'
 import DownloadersPage from './DownloadersPage.vue'
 import ProxyPage from './ProxyPage.vue'
 import NotificationsPage from './NotificationsPage.vue'
+import StoragePage from './StoragePage.vue'
 import { applyTheme } from '../theme'
 
 const route = useRoute()
 const router = useRouter()
-const tabNames = ['general', 'sources', 'downloaders', 'proxy', 'notifications']
+const tabNames = ['general', 'sources', 'downloaders', 'proxy', 'notifications', 'storage']
 const initialTab = tabNames.includes(String(route.query.tab)) ? String(route.query.tab) : 'general'
 const tab = ref(initialTab)
 const loading = ref(false)

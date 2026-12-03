@@ -5,6 +5,7 @@
         <h2>我的订阅</h2>
       </div>
       <div class="head-actions">
+        <el-button :loading="checkLogLoading" @click="openCheckLogs"><el-icon><Tickets /></el-icon>检查日志</el-button>
         <el-select v-model="statusFilter" style="width:120px">
           <el-option label="进行中" value="active" />
           <el-option label="全部" value="all" />
@@ -116,6 +117,47 @@
       </template>
     </el-dialog>
 
+    <el-drawer v-model="checkLogVisible" title="检查日志" size="780px">
+      <div class="row-gap" style="margin-bottom:12px">
+        <el-select v-model="checkLogSub" clearable placeholder="全部订阅" style="width:240px" @change="loadCheckLogs">
+          <el-option v-for="s in list" :key="s.id" :label="s.title" :value="s.id" />
+        </el-select>
+        <div class="spacer" />
+        <el-button size="small" :loading="checkLogLoading" @click="loadCheckLogs">刷新</el-button>
+        <el-button size="small" type="danger" plain @click="clearCheckLogs">清空日志</el-button>
+      </div>
+      <el-table v-if="checkLogLoading || checkLogs.length" :data="checkLogs" size="small" height="calc(100vh - 190px)" v-loading="checkLogLoading">
+        <el-table-column label="时间" width="150">
+          <template #default="{ row }"><span class="small">{{ formatTime(row.created_at) }}</span></template>
+        </el-table-column>
+        <el-table-column prop="title" label="订阅" min-width="180" show-overflow-tooltip />
+        <el-table-column label="触发" width="80">
+          <template #default="{ row }">{{ triggerText[row.trigger] || row.trigger }}</template>
+        </el-table-column>
+        <el-table-column label="结果" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="checkLogTag(row.status)">{{ checkLogText[row.status] || row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="抓取 / 推送" width="120">
+          <template #default="{ row }">
+            <span class="small">抓取 {{ row.fetched }} · 推送 {{ row.pushed }}</span>
+            <div v-if="row.failed" class="small" style="color:#e6a23c">失败 {{ row.failed }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="耗时" width="80">
+          <template #default="{ row }"><span class="small">{{ row.duration_ms }} ms</span></template>
+        </el-table-column>
+        <el-table-column label="下次检查" width="150">
+          <template #default="{ row }"><span class="small">{{ formatTime(row.next_poll_at) }}</span></template>
+        </el-table-column>
+        <el-table-column label="信息" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }"><span class="small">{{ row.error || row.message || '—' }}</span></template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!checkLogLoading && !checkLogs.length" description="暂无检查记录" :image-size="60" />
+    </el-drawer>
+
     <el-dialog v-model="editVisible" title="编辑订阅" width="680px">
       <el-form v-if="editing" label-width="96px">
         <el-form-item label="名称"><el-input v-model="editForm.title" /></el-form-item>
@@ -200,6 +242,15 @@ const editVisible = ref(false)
 const editing = ref(null)
 const editForm = reactive(emptyEdit())
 const saving = ref(false)
+const checkLogVisible = ref(false)
+const checkLogLoading = ref(false)
+const checkLogs = ref([])
+const checkLogSub = ref(null)
+const triggerText = { created: '首次', scheduled: '定时', manual: '手动' }
+const checkLogText = { success: '成功', partial: '部分失败', failed: '失败', skipped: '跳过' }
+function checkLogTag(status) {
+  return { success: 'success', partial: 'warning', failed: 'danger', skipped: 'info' }[status] || 'info'
+}
 
 function emptyEdit() {
   return {
@@ -241,6 +292,33 @@ async function check(row, event) {
     else ElMessage.info(res.message || '没有新条目')
     load()
   } catch (e) { loadingMsg.close(); ElMessage.error(e.message) }
+}
+async function openCheckLogs() {
+  checkLogVisible.value = true
+  await loadCheckLogs()
+}
+async function loadCheckLogs() {
+  checkLogLoading.value = true
+  try {
+    let url = '/check-logs?limit=200'
+    if (checkLogSub.value) url += `&subscription_id=${checkLogSub.value}`
+    const res = await api.get(url)
+    checkLogs.value = res.items || []
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    checkLogLoading.value = false
+  }
+}
+async function clearCheckLogs() {
+  try {
+    await ElMessageBox.confirm('将删除全部检查日志，无法恢复。确定继续？', '清空检查日志', { type: 'warning', confirmButtonText: '清空' })
+    await api.del('/check-logs')
+    checkLogs.value = []
+    ElMessage.success('检查日志已清空')
+  } catch (e) {
+    if (e !== 'cancel') ElMessage.error(e.message || '操作取消')
+  }
 }
 async function more(cmd, row) {
   try {

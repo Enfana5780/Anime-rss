@@ -24,6 +24,7 @@ import (
 type Config struct {
 	DataDir  string
 	CoverDir string
+	LogDir   string
 	BinDir   string
 	WebDir   string
 	Dev      bool
@@ -435,7 +436,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.7",
+		"version":       "0.4.8",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",

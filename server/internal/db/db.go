@@ -152,6 +152,35 @@ func (db *DB) Migrate() error {
 			"AnimeRSS/0.4.6 (+https://github.com/Enfana5780/anime-rss)")
 		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(11, ?)`, util.NowString())
 	}
+	var v12 int
+	_ = db.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=12`).Scan(&v12)
+	if v12 == 0 {
+		_, _ = db.SQL.Exec(`CREATE TABLE IF NOT EXISTS check_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			subscription_id INTEGER NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			trigger TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT '',
+			success INTEGER NOT NULL DEFAULT 0,
+			fetched INTEGER NOT NULL DEFAULT 0,
+			filtered INTEGER NOT NULL DEFAULT 0,
+			pushed INTEGER NOT NULL DEFAULT 0,
+			failed INTEGER NOT NULL DEFAULT 0,
+			new_episode INTEGER NOT NULL DEFAULT 0,
+			state TEXT NOT NULL DEFAULT '',
+			next_poll_at TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			message TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`)
+		_, _ = db.SQL.Exec(`CREATE INDEX IF NOT EXISTS idx_check_logs_sub ON check_logs(subscription_id, created_at)`)
+		_, _ = db.SQL.Exec(`CREATE INDEX IF NOT EXISTS idx_check_logs_created ON check_logs(created_at)`)
+		_, _ = db.SQL.Exec(`UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?`,
+			"AnimeRSS/0.4.8 (+https://github.com/Enfana5780/anime-rss)",
+			"AnimeRSS/0.4.7 (+https://github.com/Enfana5780/anime-rss)")
+		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(12, ?)`, util.NowString())
+	}
 	return db.seed()
 }
 
@@ -452,7 +481,7 @@ func (db *DB) seed() error {
 		"site_request_interval": "2",
 		"last_health_check":     "",
 		"bangumi_api_base":      "https://api.bgm.tv",
-		"bangumi_user_agent":    "AnimeRSS/0.4.7 (+https://github.com/Enfana5780/anime-rss)",
+		"bangumi_user_agent":    "AnimeRSS/0.4.8 (+https://github.com/Enfana5780/anime-rss)",
 		"geox_url":              "",
 		"postprocess_enabled":   "false",
 		"rename_mode":           "pn",
@@ -747,10 +776,8 @@ func (db *DB) CacheDelete(provider, key string) {
 func (db *DB) Cleanup() {
 	cutRSS := time.Now().In(util.CST).AddDate(0, 0, -180).Format(time.RFC3339)
 	cutDL := time.Now().In(util.CST).AddDate(0, 0, -365).Format(time.RFC3339)
-	cutLog := time.Now().In(util.CST).AddDate(0, 0, -180).Format(time.RFC3339)
 	_, _ = db.SQL.Exec(`DELETE FROM rss_items WHERE first_seen_at < ?`, cutRSS)
 	_, _ = db.SQL.Exec(`DELETE FROM download_records WHERE created_at < ?`, cutDL)
-	_, _ = db.SQL.Exec(`DELETE FROM notification_logs WHERE created_at < ?`, cutLog)
 	_, _ = db.SQL.Exec(`DELETE FROM metadata_cache WHERE datetime(fetched_at) < datetime('now', '-' || ttl_seconds || ' seconds')`)
 }
 

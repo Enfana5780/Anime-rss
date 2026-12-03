@@ -40,14 +40,15 @@ func main() {
 			}
 		}
 	}
-	log, err := util.NewLogger(filepath.Join(dataDir, "logs"), "info")
+	logDir := filepath.Join(dataDir, "logs")
+	log, err := util.NewLogger(logDir, "info")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化日志失败: %v\n", err)
 		os.Exit(1)
 	}
 	defer log.Close()
 	app, err := service.New(service.Config{
-		DataDir: dataDir, CoverDir: filepath.Join(dataDir, "covers"), BinDir: binDir, WebDir: webDir, Dev: dev,
+		DataDir: dataDir, CoverDir: filepath.Join(dataDir, "covers"), LogDir: logDir, BinDir: binDir, WebDir: webDir, Dev: dev,
 	}, log)
 	if err != nil {
 		log.Errorf("初始化服务失败: %v", err)

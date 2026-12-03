@@ -253,3 +253,8 @@ func nullIfEmpty(s string) any {
 	}
 	return s
 }
+
+func (db *DB) ClearAnimeCovers() error {
+	_, err := db.SQL.Exec(`UPDATE anime SET cover_file=''`)
+	return err
+}

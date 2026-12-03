@@ -7,7 +7,7 @@
   ![go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)
   ![vue](https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vue.js&logoColor=white)
   ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
-  ![version](https://img.shields.io/badge/version-0.4.7-0ea5e9?style=flat-square)
+  ![version](https://img.shields.io/badge/version-0.4.8-0ea5e9?style=flat-square)
   [![GitHub](https://img.shields.io/badge/GitHub-Anime--rss-181717?style=flat-square&logo=github)](https://github.com/Enfana5780/Anime-rss)
 </div>
 
@@ -41,6 +41,7 @@ Anime RSS（中文名：番剧订阅）是一个运行在飞牛 fnOS 上的新�
 - **通知**：支持 Telegram、SMTP、Server酱、Bark、Webhook、AstrBot。
 - **代理**：内置 mihomo，支持导入订阅、选择节点和延迟测试。
 - **数据管理**：支持备份导入导出，密码和订阅等敏感信息加密保存。
+- **存储与日志**：在设置中查看日志、封面缓存大小，并按需手动清理。
 
 ## 使用流程
 

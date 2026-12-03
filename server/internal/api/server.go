@@ -242,6 +242,11 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST "+Prefix+"/notifications/{id}/test", s.testNotification)
 	mux.HandleFunc("PUT "+Prefix+"/notifications/template", s.notificationTemplate)
 	mux.HandleFunc("GET "+Prefix+"/notifications/logs", s.notificationLogs)
+	mux.HandleFunc("GET "+Prefix+"/check-logs", s.checkLogs)
+	mux.HandleFunc("DELETE "+Prefix+"/check-logs", s.clearCheckLogs)
+	mux.HandleFunc("GET "+Prefix+"/storage", s.storageStats)
+	mux.HandleFunc("POST "+Prefix+"/storage/clear-logs", s.clearLogs)
+	mux.HandleFunc("POST "+Prefix+"/storage/clear-covers", s.clearCovers)
 	mux.HandleFunc("GET "+Prefix+"/onboarding", s.onboarding)
 }
 

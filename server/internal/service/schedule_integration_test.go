@@ -66,4 +66,11 @@ func TestCheckSubscriptionLearnsScheduleFromHistory(t *testing.T) {
 	if len(sch.LearnedSamples) < 3 {
 		t.Fatalf("learned samples = %d, want >= 3", len(sch.LearnedSamples))
 	}
+	logs, err := d.ListCheckLogs(&subID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 1 || logs[0].Status != "success" || logs[0].Fetched != 3 {
+		t.Fatalf("check logs = %+v", logs)
+	}
 }

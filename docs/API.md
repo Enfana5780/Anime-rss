@@ -156,3 +156,13 @@
 - `notify_template`：全局通知模板
 
 订阅 `filters.fish_days` 控制摸鱼检测天数（7–365）；订阅 `notify_enabled` 关闭时跳过通知与后处理。
+
+## 检查日志与存储
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/check-logs?subscription_id=&limit=200` | 订阅检查记录，按时间倒序 |
+| DELETE | `/check-logs` | 清空全部检查记录 |
+| GET | `/storage` | 日志、封面缓存大小与检查/通知记录数量 |
+| POST | `/storage/clear-logs` | 清空日志文件、检查日志和通知发送记录；代理运行时会重启 |
+| POST | `/storage/clear-covers` | 删除全部封面缓存并清空 `cover_file` 引用，不影响订阅和视频 |

@@ -342,3 +342,23 @@ type NotificationLog struct {
 	Error          string `json:"error,omitempty"`
 	CreatedAt      string `json:"created_at"`
 }
+
+type CheckLog struct {
+	ID             int64  `json:"id"`
+	SubscriptionID int64  `json:"subscription_id"`
+	Title          string `json:"title"`
+	Trigger        string `json:"trigger"`
+	Status         string `json:"status"`
+	Success        bool   `json:"success"`
+	Fetched        int    `json:"fetched"`
+	Filtered       int    `json:"filtered"`
+	Pushed         int    `json:"pushed"`
+	Failed         int    `json:"failed"`
+	NewEpisode     bool   `json:"new_episode"`
+	State          string `json:"state,omitempty"`
+	NextPollAt     string `json:"next_poll_at,omitempty"`
+	DurationMS     int64  `json:"duration_ms"`
+	Message        string `json:"message,omitempty"`
+	Error          string `json:"error,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}

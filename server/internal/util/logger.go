@@ -47,6 +47,25 @@ func (l *Logger) SetLevel(level string) {
 	l.level = strings.ToLower(level)
 }
 
+// Clear closes the current file, removes the active log and rotations, then
+// reopens a fresh file so writes do not continue into a deleted inode.
+func (l *Logger) Clear() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file != nil {
+		_ = l.file.Close()
+		l.file = nil
+	}
+	for _, p := range []string{l.path, l.path + ".1", l.path + ".2", l.path + ".3"} {
+		_ = os.Remove(p)
+	}
+	return l.open()
+}
+
+func (l *Logger) Path() string {
+	return l.path
+}
+
 func (l *Logger) rotateIfNeeded() {
 	if l.file == nil {
 		_ = l.open()
