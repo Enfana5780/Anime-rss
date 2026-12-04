@@ -639,11 +639,20 @@ func subgroupKeys(sub *model.Subscription) []string {
 }
 
 func (a *App) Fill(ctx context.Context, subID int64, mode string, itemIDs []int64) ([]model.DownloadRecord, error) {
+	return a.FillWithTrigger(ctx, subID, mode, itemIDs, "manual_fill")
+}
+
+func (a *App) FillWithTrigger(ctx context.Context, subID int64, mode string, itemIDs []int64, trigger string) (out []model.DownloadRecord, err error) {
+	started := time.Now()
+	sub, _ := a.DB.GetSubscription(subID)
+	defer func() { a.recordFillLog(sub, trigger, started, out, err) }()
 	preview, err := a.FillPreview(ctx, subID, mode)
 	if err != nil {
 		return nil, err
 	}
-	sub, _ := a.DB.GetSubscription(subID)
+	if sub == nil {
+		return nil, fmt.Errorf("订阅不存在")
+	}
 	anime, _ := func() (*model.Anime, error) {
 		if sub.AnimeID != nil {
 			return a.DB.GetAnime(*sub.AnimeID)
@@ -654,7 +663,6 @@ func (a *App) Fill(ctx context.Context, subID int64, mode string, itemIDs []int6
 	for _, id := range itemIDs {
 		want[id] = true
 	}
-	var out []model.DownloadRecord
 	var lastErr error
 	for _, entry := range preview.Entries {
 		if entry.Action != "download" {
@@ -667,12 +675,12 @@ func (a *App) Fill(ctx context.Context, subID int64, mode string, itemIDs []int6
 			continue
 		}
 		it := entry.Item
-		rec, err := a.pushOne(ctx, sub, anime, &it)
+		rec, pushErr := a.pushOne(ctx, sub, anime, &it)
 		if rec != nil {
 			out = append(out, *rec)
 		}
-		if err != nil {
-			lastErr = err
+		if pushErr != nil {
+			lastErr = pushErr
 		}
 	}
 	return out, lastErr

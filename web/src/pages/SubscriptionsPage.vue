@@ -246,7 +246,7 @@ const checkLogVisible = ref(false)
 const checkLogLoading = ref(false)
 const checkLogs = ref([])
 const checkLogSub = ref(null)
-const triggerText = { created: '首次', scheduled: '定时', manual: '手动' }
+const triggerText = { created: '首次', scheduled: '定时', manual: '手动', daily_fill: '每日补齐', manual_fill: '手动补齐' }
 const checkLogText = { success: '成功', partial: '部分失败', failed: '失败', skipped: '跳过' }
 function checkLogTag(status) {
   return { success: 'success', partial: 'warning', failed: 'danger', skipped: 'info' }[status] || 'info'

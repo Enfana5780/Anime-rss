@@ -240,6 +240,32 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 	return p, nil
 }
 
+func isTransientMikanError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "context deadline exceeded") ||
+		strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "connection reset")
+}
+
+func (m *Mikan) fetchRSSWithRetry(ctx context.Context, u string) (*httpclient.Response, error) {
+	resp, err := m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 20 * time.Second})
+	if err == nil || !isTransientMikanError(err) || ctx.Err() != nil {
+		return resp, err
+	}
+	t := time.NewTimer(2 * time.Second)
+	select {
+	case <-ctx.Done():
+		t.Stop()
+		return nil, ctx.Err()
+	case <-t.C:
+	}
+	return m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 20 * time.Second})
+}
+
 func (m *Mikan) FetchItems(ctx context.Context, p FetchParams) ([]model.RSSItem, error) {
 	var all []model.RSSItem
 	seen := map[string]bool{}
@@ -278,7 +304,7 @@ func (m *Mikan) FetchItems(ctx context.Context, p FetchParams) ([]model.RSSItem,
 			continue
 		}
 		u := fmt.Sprintf("%s/RSS/Bangumi?bangumiId=%d&subgroupid=%s", strings.TrimRight(m.BaseURL, "/"), p.MikanID, url.QueryEscape(sg.SubgroupID))
-		resp, err := m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 20 * time.Second})
+		resp, err := m.fetchRSSWithRetry(ctx, u)
 		if err != nil {
 			return nil, err
 		}

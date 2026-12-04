@@ -2,6 +2,7 @@ package sources
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
@@ -171,5 +172,20 @@ func TestParseMikanAnimePageItems(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("Kirara subgroup not found")
+	}
+}
+
+func TestTransientMikanError(t *testing.T) {
+	for _, msg := range []string{
+		"请求失败: Get \"https://mikanani.kas.pub/...\": context deadline exceeded",
+		"请求失败: Get \"https://mikanani.kas.pub/...\": EOF",
+		"read tcp: connection reset by peer",
+	} {
+		if !isTransientMikanError(errors.New(msg)) {
+			t.Fatalf("expected transient: %s", msg)
+		}
+	}
+	if isTransientMikanError(errors.New("401 Unauthorized")) {
+		t.Fatal("401 should not be transient")
 	}
 }

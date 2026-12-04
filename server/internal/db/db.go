@@ -181,6 +181,14 @@ func (db *DB) Migrate() error {
 			"AnimeRSS/0.4.7 (+https://github.com/Enfana5780/anime-rss)")
 		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(12, ?)`, util.NowString())
 	}
+	var v13 int
+	_ = db.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=13`).Scan(&v13)
+	if v13 == 0 {
+		_, _ = db.SQL.Exec(`UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?`,
+			"AnimeRSS/0.4.9 (+https://github.com/Enfana5780/anime-rss)",
+			"AnimeRSS/0.4.8 (+https://github.com/Enfana5780/anime-rss)")
+		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(13, ?)`, util.NowString())
+	}
 	return db.seed()
 }
 
@@ -481,7 +489,7 @@ func (db *DB) seed() error {
 		"site_request_interval": "2",
 		"last_health_check":     "",
 		"bangumi_api_base":      "https://api.bgm.tv",
-		"bangumi_user_agent":    "AnimeRSS/0.4.8 (+https://github.com/Enfana5780/anime-rss)",
+		"bangumi_user_agent":    "AnimeRSS/0.4.9 (+https://github.com/Enfana5780/anime-rss)",
 		"geox_url":              "",
 		"postprocess_enabled":   "false",
 		"rename_mode":           "pn",

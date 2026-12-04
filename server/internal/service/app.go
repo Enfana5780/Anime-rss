@@ -48,8 +48,10 @@ type App struct {
 	cacheMu   sync.Mutex
 	weekCache map[string]weekCacheEntry
 
-	checkMu  sync.Mutex
-	checking map[int64]bool
+	checkMu   sync.Mutex
+	checking  map[int64]bool
+	pending   map[int64]bool
+	dailyFill map[int64]string
 
 	stopCh          chan struct{}
 	stopOnce        sync.Once
@@ -111,6 +113,8 @@ func New(cfg Config, log *util.Logger) (*App, error) {
 		coverSem:        make(chan struct{}, 4),
 		weekCache:       map[string]weekCacheEntry{},
 		checking:        map[int64]bool{},
+		pending:         map[int64]bool{},
+		dailyFill:       map[int64]string{},
 		stopCh:          make(chan struct{}),
 		downloaderErrAt: map[int64]time.Time{},
 		metaPending:     map[int64]bool{},
@@ -215,6 +219,44 @@ func (a *App) maintenanceLoop() {
 	}
 }
 
+func (a *App) claimPending(id int64) bool {
+	a.checkMu.Lock()
+	defer a.checkMu.Unlock()
+	if a.pending == nil {
+		a.pending = map[int64]bool{}
+	}
+	if a.checking[id] || a.pending[id] {
+		return false
+	}
+	a.pending[id] = true
+	return true
+}
+
+func (a *App) releasePending(id int64) {
+	a.checkMu.Lock()
+	delete(a.pending, id)
+	a.checkMu.Unlock()
+}
+
+func (a *App) claimDailyFill(id int64) bool {
+	day := util.CSTDate(time.Now().In(util.CST))
+	a.checkMu.Lock()
+	defer a.checkMu.Unlock()
+	if a.dailyFill == nil {
+		a.dailyFill = map[int64]string{}
+	}
+	for subID, filledDay := range a.dailyFill {
+		if filledDay != day {
+			delete(a.dailyFill, subID)
+		}
+	}
+	if a.dailyFill[id] == day {
+		return false
+	}
+	a.dailyFill[id] = day
+	return true
+}
+
 func (a *App) pollDue() {
 	now := util.NowString()
 	list, err := a.DB.DueSubscriptions(now)
@@ -231,6 +273,9 @@ func (a *App) pollDue() {
 		default:
 		}
 		s := sub
+		if !a.claimPending(s.ID) {
+			continue
+		}
 		delay := time.Duration(0)
 		if len(list) > 1 {
 			// 0–5 minute deterministic stagger per subscription, on top of the
@@ -238,6 +283,7 @@ func (a *App) pollDue() {
 			delay = time.Duration((s.ID*97)%300) * time.Second
 		}
 		go func() {
+			defer a.releasePending(s.ID)
 			if delay > 0 {
 				t := time.NewTimer(delay)
 				select {
@@ -247,14 +293,20 @@ func (a *App) pollDue() {
 				case <-t.C:
 				}
 			}
+			// A manual check may have run while this task was waiting in the
+			// stagger queue. Do not poll a subscription whose schedule was
+			// already advanced.
+			if latest, err := a.DB.GetSubscription(s.ID); err == nil && latest.Schedule != nil && latest.Schedule.NextPollAt > util.NowString() {
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			if _, err := a.CheckSubscription(ctx, s.ID, "scheduled"); err != nil {
 				a.Log.Warnf("subscription %d check failed: %v", s.ID, err)
 				return
 			}
-			if a.inDailyWindow() {
-				if _, err := a.Fill(ctx, s.ID, "missing", nil); err != nil {
+			if a.inDailyWindow() && a.claimDailyFill(s.ID) {
+				if _, err := a.FillWithTrigger(ctx, s.ID, "missing", nil, "daily_fill"); err != nil {
 					a.Log.Warnf("subscription %d daily fill failed: %v", s.ID, err)
 				}
 			}
@@ -436,7 +488,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.8",
+		"version":       "0.4.9",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",

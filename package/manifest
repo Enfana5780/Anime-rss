@@ -1,5 +1,5 @@
 appname=animerss
-version=0.4.8
+version=0.4.9
 display_name=番剧订阅
 desc=Anime RSS 番剧订阅：浏览新番周表，按字幕组自动获取新集并推送到 qBittorrent、Transmission 或 aria2。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=animerss.main
 ctl_stop=true
 checkport=false
 disable_authorization_path=false
-changelog=0.4.8：新增订阅检查日志与手动存储清理；修复编辑订阅后下次检查时间被重置；取消通知日志自动清理，日志和封面缓存改为在设置中手动清理。
+changelog=0.4.9：修复同一订阅在错峰等待期间被重复排队检查、导致 5 分钟内多次刷新和 Mikan 超时失败；每日/手动补齐写入检查日志；Mikan RSS 超时与 EOF 自动重试一次。
