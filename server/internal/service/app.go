@@ -48,10 +48,9 @@ type App struct {
 	cacheMu   sync.Mutex
 	weekCache map[string]weekCacheEntry
 
-	checkMu   sync.Mutex
-	checking  map[int64]bool
-	pending   map[int64]bool
-	dailyFill map[int64]string
+	checkMu  sync.Mutex
+	checking map[int64]bool
+	pending  map[int64]bool
 
 	stopCh          chan struct{}
 	stopOnce        sync.Once
@@ -114,7 +113,6 @@ func New(cfg Config, log *util.Logger) (*App, error) {
 		weekCache:       map[string]weekCacheEntry{},
 		checking:        map[int64]bool{},
 		pending:         map[int64]bool{},
-		dailyFill:       map[int64]string{},
 		stopCh:          make(chan struct{}),
 		downloaderErrAt: map[int64]time.Time{},
 		metaPending:     map[int64]bool{},
@@ -238,25 +236,6 @@ func (a *App) releasePending(id int64) {
 	a.checkMu.Unlock()
 }
 
-func (a *App) claimDailyFill(id int64) bool {
-	day := util.CSTDate(time.Now().In(util.CST))
-	a.checkMu.Lock()
-	defer a.checkMu.Unlock()
-	if a.dailyFill == nil {
-		a.dailyFill = map[int64]string{}
-	}
-	for subID, filledDay := range a.dailyFill {
-		if filledDay != day {
-			delete(a.dailyFill, subID)
-		}
-	}
-	if a.dailyFill[id] == day {
-		return false
-	}
-	a.dailyFill[id] = day
-	return true
-}
-
 func (a *App) pollDue() {
 	now := util.NowString()
 	list, err := a.DB.DueSubscriptions(now)
@@ -305,19 +284,8 @@ func (a *App) pollDue() {
 				a.Log.Warnf("subscription %d check failed: %v", s.ID, err)
 				return
 			}
-			if a.inDailyWindow() && a.claimDailyFill(s.ID) {
-				if _, err := a.FillWithTrigger(ctx, s.ID, "missing", nil, "daily_fill"); err != nil {
-					a.Log.Warnf("subscription %d daily fill failed: %v", s.ID, err)
-				}
-			}
 		}()
 	}
-}
-
-func (a *App) inDailyWindow() bool {
-	h, m := util.ParseHHMM(a.DB.GetSetting("daily_check"), "12:00")
-	now := time.Now().In(util.CST)
-	return now.Hour() == h && now.Minute() >= m && now.Minute() < m+10
 }
 
 func (a *App) healthCheckAll() {
@@ -488,7 +456,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.9",
+		"version":       "0.4.13",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",

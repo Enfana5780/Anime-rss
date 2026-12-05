@@ -453,9 +453,33 @@ func parseSlashDate(s string) (string, error) {
 func parseMikanPageDate(s string) string {
 	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "发布"))
 	s = strings.TrimSpace(s)
-	for _, layout := range []string{"1/2/2006 3:04 PM", "1/2/2006 15:04", "2006/01/02 15:04"} {
+	now := time.Now().In(util.CST)
+	layouts := []string{
+		"1/2/2006 3:04 PM", "1/2/2006 15:04", "2006/01/02 15:04", "2006/1/2 15:04",
+		"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-1-2 15:04", "2006年1月2日 15:04",
+	}
+	for _, layout := range layouts {
 		if t, err := time.ParseInLocation(layout, s, util.CST); err == nil {
 			return util.FormatTime(t)
+		}
+	}
+	for _, prefix := range []string{"今天", "昨天"} {
+		if strings.HasPrefix(s, prefix) {
+			clock := strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			t, err := time.ParseInLocation("15:04", clock, util.CST)
+			if err != nil {
+				continue
+			}
+			day := now
+			if prefix == "昨天" {
+				day = day.AddDate(0, 0, -1)
+			}
+			return util.FormatTime(time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, util.CST))
+		}
+	}
+	for _, layout := range []string{"1月2日 15:04", "01-02 15:04"} {
+		if t, err := time.ParseInLocation(layout, s, util.CST); err == nil {
+			return util.FormatTime(time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, util.CST))
 		}
 	}
 	return ""

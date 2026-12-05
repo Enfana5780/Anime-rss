@@ -37,7 +37,7 @@
                 <span :class="['status-dot', `dot-${row.health || 'unknown'}`]" />{{ healthText[row.health] || '未知' }}
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="112">
+            <el-table-column label="操作" width="112" fixed="right">
               <template #default="{ row }">
                 <el-button size="small" link type="primary" :loading="testing === row.id" @click="test(row)">测试</el-button>
                 <el-button size="small" link @click="editMirrors(row)">备用</el-button>

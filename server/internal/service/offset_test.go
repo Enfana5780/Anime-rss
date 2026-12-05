@@ -2,8 +2,10 @@ package service
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Enfana5780/anime-rss/internal/model"
+	"github.com/Enfana5780/anime-rss/internal/util"
 )
 
 func TestLearnScheduleFromItems(t *testing.T) {
@@ -16,7 +18,7 @@ func TestLearnScheduleFromItems(t *testing.T) {
 		mk(2, "2026-11-11T21:01:00+08:00"),
 	}
 	gotT, gotWD, samples, ok := learnScheduleFromItems(items)
-	if !ok || gotT != "21:03" || gotWD != 3 || len(samples) != 3 {
+	if !ok || gotT != "21:01" || gotWD != 3 || len(samples) != 3 {
 		t.Fatalf("learned T=%q weekday=%d samples=%d ok=%v", gotT, gotWD, len(samples), ok)
 	}
 	if _, _, _, ok := learnScheduleFromItems(items[:2]); ok {
@@ -85,7 +87,8 @@ func TestInferEpisodeOffset(t *testing.T) {
 		{"already relative", 1, 9, local(1, 9), 0},
 		{"recent feed starts at 2", 2, 9, local(1, 9), 0},
 		{"recent feed overlaps local", 8, 12, local(1, 9), 0},
-		{"second season start", 10, 18, local(1, 9), 9},
+		{"single new episode", 9, 9, local(1, 8), 0},
+		{"small gap new episodes", 10, 18, local(1, 9), 0},
 		{"single episode", 50, 50, local(1, 1), 49},
 	}
 	for _, tc := range cases {
@@ -113,3 +116,35 @@ func TestNormalizeEpisodeVersions(t *testing.T) {
 		t.Fatalf("versions = %v", got)
 	}
 }
+
+func TestAnimeWeekdayCST(t *testing.T) {
+	anime := &model.Anime{WeekdayJST: 5, Kind: "tv"} // Friday JST
+	if got := animeWeekdayCST(anime, "23:25"); got != 5 {
+		t.Fatalf("Friday evening weekday = %d, want 5", got)
+	}
+	if got := animeWeekdayCST(anime, "01:25"); got != 6 {
+		t.Fatalf("late-night weekday = %d, want 6", got)
+	}
+}
+
+func TestLearnScheduleUsesEarliestNightWeekday(t *testing.T) {
+	items := []model.RSSItem{
+		{Episode: floatPtr(11), PublishedAtCST: util.FormatTime(time.Date(2026, 11, 20, 23, 30, 0, 0, util.CST))},
+		{Episode: floatPtr(12), PublishedAtCST: util.FormatTime(time.Date(2026, 11, 28, 1, 25, 0, 0, util.CST))},
+		{Episode: floatPtr(13), PublishedAtCST: util.FormatTime(time.Date(2026, 11, 27, 23, 30, 0, 0, util.CST))},
+		{Episode: floatPtr(14), PublishedAtCST: util.FormatTime(time.Date(2026, 12, 5, 1, 25, 0, 0, util.CST))},
+		{Episode: floatPtr(15), PublishedAtCST: util.FormatTime(time.Date(2026, 12, 4, 23, 30, 0, 0, util.CST))},
+	}
+	gotT, gotWD, _, ok := learnScheduleFromItems(items)
+	if !ok {
+		t.Fatal("expected schedule to be learned")
+	}
+	if gotT != "23:30" {
+		t.Fatalf("T = %q, want 23:30", gotT)
+	}
+	if gotWD != 5 {
+		t.Fatalf("weekday = %d, want 5 (Friday)", gotWD)
+	}
+}
+
+func floatPtr(v float64) *float64 { return &v }

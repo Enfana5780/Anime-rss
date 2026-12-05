@@ -59,7 +59,7 @@ appcenter-cli stop animerss
    shasum -a 256 package/animerss.fpk
    ```
 
-4. 创建与版本一致的 tag，例如 `v0.4.9`，在 GitHub Release 中上传 `package/animerss.fpk`，并附上 SHA-256。
+4. 创建与版本一致的 tag，例如 `v0.4.13`，在 GitHub Release 中上传 `package/animerss.fpk`，并附上 SHA-256。
 5. 仓库本身不提交 `package/animerss.fpk`、`package/app/bin/`、`package/app/www/` 与 `web/node_modules/`，这些路径已在 `.gitignore` 中排除。
 
 ## 手工检查清单

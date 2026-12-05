@@ -18,7 +18,7 @@ import (
 	"github.com/Enfana5780/anime-rss/internal/util"
 )
 
-const DefaultUserAgent = "AnimeRSS/0.4.9 (+https://github.com/Enfana5780/anime-rss)"
+const DefaultUserAgent = "AnimeRSS/0.4.13 (+https://github.com/Enfana5780/anime-rss)"
 
 type Client struct {
 	mu             sync.Mutex

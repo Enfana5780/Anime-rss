@@ -40,7 +40,7 @@
         </el-table-column>
         
         
-        <el-table-column label="操作" width="58">
+        <el-table-column label="操作" width="58" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.status === 'failed' || row.status === 'pending'" size="small" link type="primary" @click="retry(row)">重试</el-button>
           </template>

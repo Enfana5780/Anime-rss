@@ -50,7 +50,7 @@
           <el-table-column label="发布时间" width="145">
             <template #default="{ row }">{{ formatTime(row.published_at_cst) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="90">
+          <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
               <el-tag v-if="row.pushed" size="small" type="success">已推送</el-tag>
               <el-button v-else size="small" link type="primary" @click="pushItem(row)">推送</el-button>

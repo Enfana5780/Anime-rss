@@ -37,29 +37,30 @@
             <div class="small muted" style="margin-top:4px">{{ scheduleText[row.schedule?.state] || '—' }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="进度 / 缺失" width="120">
+        <el-table-column label="进度 / 缺失" width="132">
           <template #default="{ row }">
-            <div v-if="row.total_episodes">{{ row.available_count ?? row.downloaded_count }} / {{ row.total_episodes }}</div>
-            <div v-else>已收录 {{ row.available_count ?? row.downloaded_count }} 集</div>
+            <div>已收录 {{ row.available_count ?? row.downloaded_count }} 集</div>
+            <div v-if="row.total_episodes" class="small muted">全 {{ row.total_episodes }} 集</div>
+            <div v-if="row.filters?.episode_offset" class="small muted">偏移 {{ row.filters.episode_offset }}</div>
             <el-tag
               v-if="row.missing_episodes?.length"
               size="small"
               type="warning"
               style="margin-top:3px"
-              :title="`缺失：${row.missing_episodes.join(', ')}`"
+              :title="missingTitle(row)"
             >缺 {{ row.missing_episodes.length }} 集</el-tag>
             <span v-else class="small muted">无缺集</span>
           </template>
         </el-table-column>
-        <el-table-column label="下次检查" width="128">
-          <template #default="{ row }"><span class="small">{{ formatTime(row.schedule?.next_poll_at) }}</span></template>
+        <el-table-column label="下次检查" width="150">
+          <template #default="{ row }"><span class="small nowrap">{{ formatTime(row.schedule?.next_poll_at) }}</span></template>
         </el-table-column>
         <el-table-column label="启用" width="64" align="center">
           <template #default="{ row }">
             <el-switch :model-value="row.enabled" @change="(v) => toggle(row, v)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140">
+        <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
             <div class="sub-actions">
               <el-button size="small" link type="primary" @click="check(row, $event)">检查</el-button>
@@ -117,8 +118,9 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="checkLogVisible" title="检查日志" size="780px">
-      <div class="row-gap" style="margin-bottom:12px">
+    <el-drawer v-model="checkLogVisible" title="检查日志" size="min(1180px, 94vw)" class="check-log-drawer">
+      <div class="check-log-body">
+      <div class="row-gap check-log-toolbar" style="margin-bottom:12px">
         <el-select v-model="checkLogSub" clearable placeholder="全部订阅" style="width:240px" @change="loadCheckLogs">
           <el-option v-for="s in list" :key="s.id" :label="s.title" :value="s.id" />
         </el-select>
@@ -126,6 +128,7 @@
         <el-button size="small" :loading="checkLogLoading" @click="loadCheckLogs">刷新</el-button>
         <el-button size="small" type="danger" plain @click="clearCheckLogs">清空日志</el-button>
       </div>
+      <div class="check-log-table-wrap">
       <el-table v-if="checkLogLoading || checkLogs.length" :data="checkLogs" size="small" height="calc(100vh - 190px)" v-loading="checkLogLoading">
         <el-table-column label="时间" width="150">
           <template #default="{ row }"><span class="small">{{ formatTime(row.created_at) }}</span></template>
@@ -149,13 +152,15 @@
           <template #default="{ row }"><span class="small">{{ row.duration_ms }} ms</span></template>
         </el-table-column>
         <el-table-column label="下次检查" width="150">
-          <template #default="{ row }"><span class="small">{{ formatTime(row.next_poll_at) }}</span></template>
+          <template #default="{ row }"><span class="small nowrap">{{ formatTime(row.next_poll_at) }}</span></template>
         </el-table-column>
         <el-table-column label="信息" min-width="180" show-overflow-tooltip>
           <template #default="{ row }"><span class="small">{{ row.error || row.message || '—' }}</span></template>
         </el-table-column>
       </el-table>
+      </div>
       <el-empty v-if="!checkLogLoading && !checkLogs.length" description="暂无检查记录" :image-size="60" />
+      </div>
     </el-drawer>
 
     <el-dialog v-model="editVisible" title="编辑订阅" width="680px">
@@ -226,6 +231,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, formatTime, scheduleText, statusText } from '../api'
 import { store } from '../store'
 import AnimeDialog from '../components/AnimeDialog.vue'
+
+function missingTitle(row) {
+  const offset = Number(row.filters?.episode_offset || 0)
+  const eps = (row.missing_episodes || []).map((ep) => (
+    offset > 0 ? `第 ${ep} 集（原始第 ${ep + offset} 集）` : `第 ${ep} 集`
+  ))
+  return `缺失：${eps.join('、')}（只统计已下载范围内的中间缺口）`
+}
 
 const list = ref([])
 const statusFilter = ref('active')
@@ -418,4 +431,15 @@ onMounted(load)
 .sub-actions .el-button.is-link:focus:not(:focus-visible) { background: transparent; box-shadow: none; }
 .sub-actions .el-dropdown { display: inline-flex; align-items: center; }
 .more-btn { gap: 2px; }
+.check-log-body { padding: 2px 6px 8px; }
+.check-log-toolbar .el-select { flex: 0 0 240px; }
+.check-log-table-wrap { overflow-x: auto; }
+.check-log-table-wrap :deep(.el-table) { min-width: 760px; }
+@media (max-width: 900px) {
+  .check-log-body { padding: 0; }
+  .check-log-table-wrap :deep(.el-table) { min-width: 760px; }
+  .check-log-toolbar .el-select { flex: 1 1 100%; width: 100% !important; }
+  .check-log-toolbar .spacer { display: none; }
+  .check-log-toolbar .el-button { flex: 1 1 0; }
+}
 </style>

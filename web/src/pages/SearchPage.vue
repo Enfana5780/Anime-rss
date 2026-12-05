@@ -85,7 +85,7 @@
             <span v-else class="small muted">可下载</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="72">
+        <el-table-column label="操作" width="72" fixed="right">
           <template #default="{ row }">
             <el-button v-if="!row.pushed" size="small" link type="primary" :loading="pushingId === row.id" @click="pushItems([row])">推送</el-button>
           </template>

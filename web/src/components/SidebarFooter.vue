@@ -20,7 +20,7 @@
       </el-tooltip>
     </div>
     <div class="foot-meta">
-      <span v-if="!collapsed" class="foot-version">v{{ store.app.version || '0.4.9' }}</span>
+      <span v-if="!collapsed" class="foot-version">v{{ store.app.version || '0.4.13' }}</span>
       <el-tooltip content="GitHub 仓库" placement="right">
         <a
           class="github-link"

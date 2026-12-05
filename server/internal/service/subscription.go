@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -254,17 +255,17 @@ func (a *App) CreateSubscription(ctx context.Context, req SubscriptionRequest) (
 	}
 	sch, _ := a.DB.GetSchedule(id)
 	if sch != nil {
-		if anime != nil && sch.WeekdayCST < 0 && anime.WeekdayJST >= 0 && anime.WeekdayJST <= 6 {
-			sch.WeekdayCST = anime.WeekdayJST
-		}
-		if anime != nil && (anime.WeekdayJST > 6 || (anime.Kind != "" && anime.Kind != "tv")) {
-			sch.WeekdayCST = -1
+		if t, ok := params["t_cst"].(string); ok && t != "" {
+			sch.TCST = t
 		}
 		if v, ok := params["weekday_cst"].(float64); ok {
 			sch.WeekdayCST = int(v)
-		}
-		if t, ok := params["t_cst"].(string); ok && t != "" {
-			sch.TCST = t
+		} else if anime != nil {
+			if wd := animeWeekdayCST(anime, sch.TCST); wd >= 0 {
+				sch.WeekdayCST = wd
+			} else {
+				sch.WeekdayCST = -1
+			}
 		}
 		sch.NextPollAt = util.NowString()
 		_ = a.DB.SaveSchedule(sch)
@@ -360,14 +361,16 @@ func (a *App) UpdateSubscription(ctx context.Context, id int64, req Subscription
 	sch, _ := a.DB.GetSchedule(id)
 	if sch != nil {
 		oldWeekday, oldT, oldLocked := sch.WeekdayCST, sch.TCST, sch.TLocked
-		if v, ok := sub.Params["weekday_cst"].(float64); ok {
-			sch.WeekdayCST = int(v)
-		} else if sch.WeekdayCST < 0 && anime != nil && anime.WeekdayJST >= 0 {
-			sch.WeekdayCST = anime.WeekdayJST
-		}
 		if t, ok := sub.Params["t_cst"].(string); ok && t != "" && t != sch.TCST {
 			sch.TCST = t
 			sch.TLocked = true
+		}
+		if v, ok := sub.Params["weekday_cst"].(float64); ok {
+			sch.WeekdayCST = int(v)
+		} else if sch.WeekdayCST < 0 && anime != nil {
+			if wd := animeWeekdayCST(anime, sch.TCST); wd >= 0 {
+				sch.WeekdayCST = wd
+			}
 		}
 		if sch.WeekdayCST != oldWeekday || sch.TCST != oldT {
 			// Only a real schedule change should move the next check. Saving
@@ -583,15 +586,9 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		res := scheduler.Compute(now, cfg, probe)
 		if res.WeekKey != sch.WeekKey {
 			samples := parseSamples(sch.LearnedSamples)
-			if t, ok := scheduler.LearnT(samples, sch.TCST); ok {
+			if t, ok := scheduler.LearnWindowStart(samples, sch.TCST); ok {
 				sch.TCST = t
 				cfg.T = t
-				if _, manualWeekday := sub.Params["weekday_cst"]; !manualWeekday {
-					if wd := scheduler.LearnWeekday(samples); wd >= 0 {
-						sch.WeekdayCST = wd
-						cfg.Weekday = wd
-					}
-				}
 			}
 		}
 	}
@@ -602,11 +599,13 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		go a.notifySubscription(sub, anime, "error", "检查失败："+fetchErr.Error())
 		return &CheckResult{CheckedAt: util.NowString(), Failed: 1, Message: fetchErr.Error(), State: sch.State, NextPollAt: sch.NextPollAt}, fetchErr
 	}
-	if !sch.TLocked && len(sch.LearnedSamples) < 3 && (anime == nil || anime.Kind == "" || anime.Kind == "tv") {
+	if anime == nil || anime.Kind == "" || anime.Kind == "tv" {
 		if t, wd, samples, ok := learnScheduleFromItems(items); ok {
-			sch.TCST = t
-			cfg.T = t
-			if _, manualWeekday := sub.Params["weekday_cst"]; !manualWeekday && wd >= 0 {
+			if !sch.TLocked {
+				sch.TCST = t
+				cfg.T = t
+			}
+			if _, manual := manualWeekdayValue(sub); !manual && wd >= 0 {
 				sch.WeekdayCST = wd
 				cfg.Weekday = wd
 			}
@@ -715,7 +714,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 				best = &cp
 			}
 		}
-		if best != nil && !a.DB.ItemPushed(best.InfoHash) && !episodeExists(existing, *best) {
+		if best != nil && !a.DB.HasDownload(sub.ID, best.InfoHash) && !episodeExists(existing, *best) {
 			selected = append(selected, *best)
 		}
 	case first && sub.BackfillPolicy == "all":
@@ -723,7 +722,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 			if it.IsBatch {
 				continue
 			}
-			if a.DB.ItemPushed(it.InfoHash) || episodeExists(existing, it) {
+			if a.DB.HasDownload(sub.ID, it.InfoHash) || episodeExists(existing, it) {
 				continue
 			}
 			selected = append(selected, it)
@@ -731,9 +730,6 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	default:
 		for _, it := range chosen {
 			if it.IsBatch {
-				continue
-			}
-			if a.DB.ItemPushed(it.InfoHash) {
 				continue
 			}
 			if it.Episode == nil {
@@ -747,7 +743,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 			if *it.Episode > maxExisting && !a.DB.HasDownload(sub.ID, it.InfoHash) {
 				selected = append(selected, it)
 			} else if versions[ep] > 0 && it.Version > versions[ep] {
-				if settings.AutoReplace && !a.DB.ItemPushed(it.InfoHash) {
+				if settings.AutoReplace && !a.DB.HasDownload(sub.ID, it.InfoHash) {
 					selected = append(selected, it)
 				} else if len(result.Skipped) < 30 {
 					result.Skipped = append(result.Skipped, SkippedItem{Title: it.RawTitle, Reason: fmt.Sprintf("同集新版本 v%d，待确认洗版", it.Version)})
@@ -787,7 +783,18 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	sch.LastOKAt = util.NowString()
 	sch.ConsecutiveFailures = 0
 	sch.LastError = ""
-	if result.NewEpisode {
+	if cfg.Weekday >= 0 {
+		preview := scheduler.Compute(now, cfg, sch)
+		foundExisting := !preview.WindowStart.IsZero() && latestExistingEpisodePublishedSince(chosen, existing, preview.WindowStart)
+		if result.NewEpisode || foundExisting {
+			// A new episode this week counts even when it was downloaded
+			// manually before the subscription check ran. Otherwise the
+			// subscription would stay stuck on "missed this week".
+			sch.FoundThisWeek = true
+			sch.MissedWeeks = 0
+			sch.WeekKey = preview.WeekKey
+		}
+	} else if result.NewEpisode {
 		sch.FoundThisWeek = true
 		sch.MissedWeeks = 0
 	}
@@ -839,7 +846,18 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	result.State = sch.State
 	result.NextPollAt = sch.NextPollAt
 	if result.Pushed == 0 && result.Failed == 0 {
-		result.Message = "检查完成，没有需要推送的新条目"
+		_, fetchedMax := itemEpisodeRange(items)
+		duplicates, waiting := 0, 0
+		for _, rec := range result.Records {
+			switch rec.Status {
+			case "duplicate":
+				duplicates++
+			case "pending":
+				waiting++
+			}
+		}
+		result.Message = fmt.Sprintf("检查完成：抓取 %d，过滤 %d，候选 %d，选中 %d；偏移 %d，已有最大 %g，抓取最大 %d；重复 %d，等待 %d",
+			result.Fetched, result.Filtered, len(chosen), len(selected), sub.Filters.EpisodeOffset, maxExisting, fetchedMax, duplicates, waiting)
 	}
 	return result, nil
 }
@@ -858,8 +876,9 @@ func (a *App) ListSubscriptions() ([]model.Subscription, error) {
 		local := a.localEpisodeSet(sub, anime)
 		a.ensureStoredEpisodeOffsetWithLocal(sub, anime, local)
 		existing := a.existingEpisodesFromLocal(sub, anime, local)
-		sub.AvailableCount = availableEpisodeCount(existing, sub.TotalEpisodes)
-		sub.MissingEpisodes = missingEpisodeNumbers(existing, sub.TotalEpisodes)
+		knownMax := a.knownMaxEpisode(sub, anime, existing)
+		sub.AvailableCount = availableEpisodeCount(existing, knownMax)
+		sub.MissingEpisodes = missingEpisodeNumbers(existing, knownMax)
 	}
 	return list, nil
 }
@@ -872,11 +891,32 @@ func (a *App) ensureStoredEpisodeOffsetWithLocal(sub *model.Subscription, anime 
 	if rawMin <= 0 || len(local) == 0 {
 		return
 	}
+	localMax := maxLocalEpisode(local)
 	off := inferEpisodeOffset(rawMin, rawMax, local)
+	if off == 0 && anime != nil && anime.TotalEpisodes > 0 && rawMax > anime.TotalEpisodes && allowsAbsoluteEpisodeOffset(anime) {
+		// Bare absolute episode numbers such as 49..60 with a 12-episode
+		// season: map the season's first file (49) to episode 1.
+		off = rawMin - 1
+	}
+	if sub.Filters.EpisodeOffset > 0 {
+		// Repair the common false positive where a newly available episode
+		// (local 1-8, RSS 9) was mistaken for an absolute offset, but keep a
+		// valid season offset such as 48.
+		if off > 0 {
+			if off != sub.Filters.EpisodeOffset {
+				sub.Filters.EpisodeOffset = off
+				_ = a.DB.UpdateSubscriptionFilters(sub.ID, sub.Filters)
+			}
+		} else if sub.Filters.EpisodeOffset <= 3 && ((rawMin > localMax && rawMin <= localMax+3) || rawMin == sub.Filters.EpisodeOffset+1) {
+			sub.Filters.EpisodeOffset = 0
+			_ = a.DB.UpdateSubscriptionFilters(sub.ID, sub.Filters)
+		}
+		return
+	}
 	if off > 0 && !allowsAbsoluteEpisodeOffset(anime) {
 		off = 0
 	}
-	if off != sub.Filters.EpisodeOffset {
+	if off > 0 {
 		sub.Filters.EpisodeOffset = off
 		_ = a.DB.UpdateSubscriptionFilters(sub.ID, sub.Filters)
 	}
@@ -987,23 +1027,86 @@ func (a *App) ensureEpisodeOffset(sub *model.Subscription, anime *model.Anime, i
 	if rawMin <= 0 {
 		return sub.Filters.EpisodeOffset, false
 	}
+	storedMin, storedMax := 0, 0
+	if a.DB != nil {
+		storedMin, storedMax = a.DB.SubscriptionEpisodeRange(sub.ID)
+	}
+	absoluteOffset := func() int {
+		if anime.TotalEpisodes <= 0 || !allowsAbsoluteEpisodeOffset(anime) {
+			return 0
+		}
+		if storedMin > 0 && storedMax >= storedMin {
+			if storedMin <= 1 || storedMax <= anime.TotalEpisodes {
+				return 0
+			}
+			return storedMin - 1
+		}
+		if rawMin <= 1 || rawMax <= anime.TotalEpisodes {
+			return 0
+		}
+		return rawMax - anime.TotalEpisodes
+	}
+	if sub.Filters.EpisodeOffset > 0 {
+		// Keep an existing season offset. A short RSS feed (only the newest
+		// episodes) would otherwise infer a bogus smaller offset. Only clear
+		// the common one-episode false positive.
+		if sub.Filters.EpisodeOffset <= 3 && a.DB != nil {
+			local := a.localEpisodeSet(sub, anime)
+			if len(local) > 0 {
+				localMax := maxLocalEpisode(local)
+				if (rawMin > localMax && rawMin <= localMax+3) || rawMin == sub.Filters.EpisodeOffset+1 {
+					return 0, true
+				}
+			}
+		}
+		return sub.Filters.EpisodeOffset, false
+	}
 	if a.DB != nil {
 		local := a.localEpisodeSet(sub, anime)
 		if len(local) > 0 {
-			if off := inferEpisodeOffset(rawMin, rawMax, local); off != sub.Filters.EpisodeOffset {
-				if off > 0 && !allowsAbsoluteEpisodeOffset(anime) {
-					off = 0
-				}
+			off := inferEpisodeOffset(rawMin, rawMax, local)
+			if off == 0 {
+				off = absoluteOffset()
+			}
+			if off > 0 && !allowsAbsoluteEpisodeOffset(anime) {
+				off = 0
+			}
+			if off != sub.Filters.EpisodeOffset {
 				return off, true
 			}
+			return sub.Filters.EpisodeOffset, false
 		}
 	}
-	if sub.Filters.EpisodeOffset == 0 && anime.TotalEpisodes > 0 && rawMax > anime.TotalEpisodes {
-		if allowsAbsoluteEpisodeOffset(anime) {
-			return rawMax - anime.TotalEpisodes, true
-		}
+	off := absoluteOffset()
+	if off > 0 {
+		return off, true
 	}
 	return sub.Filters.EpisodeOffset, false
+}
+func latestExistingEpisodePublishedSince(items []model.RSSItem, existing map[int]bool, since time.Time) bool {
+	bestEp := 0.0
+	bestAt := time.Time{}
+	for _, it := range items {
+		if it.IsBatch || it.Episode == nil {
+			continue
+		}
+		ep := *it.Episode
+		if ep <= 0 || !existing[int(ep)] {
+			continue
+		}
+		t, err := util.ParseTime(it.PublishedAtCST)
+		if err != nil || t.IsZero() {
+			continue
+		}
+		if ep > bestEp || (ep == bestEp && t.After(bestAt)) {
+			bestEp = ep
+			bestAt = t
+		}
+	}
+	if bestEp == 0 {
+		return false
+	}
+	return !bestAt.Before(since)
 }
 
 func itemEpisodeRange(items []model.RSSItem) (int, int) {
@@ -1030,15 +1133,26 @@ func allowsAbsoluteEpisodeOffset(anime *model.Anime) bool {
 	if anime == nil {
 		return false
 	}
+	period := regexp.MustCompile(`第\s*(\d{1,2})\s*期`)
 	for _, title := range []string{anime.TitleCN, anime.Title} {
 		if title == "" {
 			continue
 		}
-		if titleparser.Parse(title).Season > 1 {
+		if titleparser.Parse(title).Season > 1 || period.MatchString(title) {
 			return true
 		}
 	}
 	return false
+}
+
+func maxLocalEpisode(local map[int]bool) int {
+	max := 0
+	for ep := range local {
+		if ep > max {
+			max = ep
+		}
+	}
+	return max
 }
 
 func inferEpisodeOffset(rawMin, rawMax int, local map[int]bool) int {
@@ -1066,6 +1180,11 @@ func inferEpisodeOffset(rawMin, rawMax int, local map[int]bool) int {
 	// files still contain episode 1; inferring an offset there would merge
 	// episodes and hide new releases.
 	if rawMin <= localMax && rawMax >= localMin {
+		return 0
+	}
+	// A handful of newly released episodes just after the local range is
+	// normal weekly growth, not an absolute-numbering season offset.
+	if rawMin > localMax && rawMin <= localMax+3 {
 		return 0
 	}
 	minOffset := rawMin - localMin
@@ -1139,11 +1258,27 @@ func (a *App) scheduleFailure(sch *model.Schedule, now time.Time, err error) {
 	_ = a.DB.SaveSchedule(sch)
 }
 
-func (a *App) maxExistingEpisode(sub *model.Subscription, anime *model.Anime) float64 {
-	max := a.DB.MaxEpisodeForSubscription(sub.ID)
-	if sub != nil && sub.Filters.EpisodeOffset > 0 && int(max) > sub.Filters.EpisodeOffset {
-		max -= float64(sub.Filters.EpisodeOffset)
+func (a *App) knownMaxEpisode(sub *model.Subscription, anime *model.Anime, existing map[int]bool) int {
+	// Missing episodes are gaps inside the range the user has already
+	// downloaded. Future/un-downloaded episodes are not "missing"; the check
+	// scheduler is responsible for pushing those.
+	max := 0
+	for ep := range existing {
+		if ep > max {
+			max = ep
+		}
 	}
+	if anime != nil && anime.TotalEpisodes > 0 && max > anime.TotalEpisodes {
+		max = anime.TotalEpisodes
+	}
+	return max
+}
+
+func (a *App) maxExistingEpisode(sub *model.Subscription, anime *model.Anime) float64 {
+	// Only downloaded records and local files count as "existing". RSS items
+	// must not be included here: a newly fetched episode would otherwise mark
+	// itself as already present and never be pushed.
+	max := 0.0
 	for ep := range a.existingEpisodes(sub, anime) {
 		if float64(ep) > max {
 			max = float64(ep)
@@ -1266,6 +1401,35 @@ func uniqueEpisodes(items []model.RSSItem, priorities map[string]int) []model.RS
 	return out
 }
 
+func animeWeekdayCST(anime *model.Anime, t string) int {
+	if anime == nil || anime.WeekdayJST < 0 || anime.WeekdayJST > 6 {
+		return -1
+	}
+	if anime.Kind != "" && anime.Kind != "tv" {
+		return -1
+	}
+	h, _ := util.ParseHHMM(t, "22:00")
+	if h < 6 {
+		return (anime.WeekdayJST + 1) % 7
+	}
+	return anime.WeekdayJST
+}
+
+func manualWeekdayValue(sub *model.Subscription) (int, bool) {
+	if sub == nil {
+		return -1, false
+	}
+	v, ok := sub.Params["weekday_cst"].(float64)
+	if !ok {
+		return -1, false
+	}
+	wd := int(v)
+	if wd < 0 || wd > 6 {
+		return -1, false
+	}
+	return wd, true
+}
+
 func learnScheduleFromItems(items []model.RSSItem) (string, int, []time.Time, bool) {
 	var samples []time.Time
 	seen := map[float64]bool{}
@@ -1294,11 +1458,31 @@ func learnScheduleFromItems(items []model.RSSItem) (string, int, []time.Time, bo
 	if len(samples) > 8 {
 		samples = samples[len(samples)-8:]
 	}
-	t, ok := scheduler.LearnT(samples, "")
+	t, ok := scheduler.LearnWindowStart(samples, "")
 	if !ok {
 		return "", -1, nil, false
 	}
-	return t, scheduler.LearnWeekday(samples), samples, true
+	return t, earliestNightWeekday(samples), samples, true
+}
+
+func earliestNightWeekday(samples []time.Time) int {
+	if len(samples) > 4 {
+		samples = samples[len(samples)-4:]
+	}
+	bestMin := 24 * 60
+	weekday := -1
+	for _, s := range samples {
+		s = s.In(util.CST)
+		m := s.Hour()*60 + s.Minute()
+		if m < 12*60 {
+			m += 24 * 60
+		}
+		if m < bestMin {
+			bestMin = m
+			weekday = int(s.Weekday())
+		}
+	}
+	return weekday
 }
 
 func appendSample(samples []string, published string) []string {

@@ -189,3 +189,18 @@ func TestTransientMikanError(t *testing.T) {
 		t.Fatal("401 should not be transient")
 	}
 }
+
+func TestParseMikanPageDate(t *testing.T) {
+	cases := map[string]string{
+		"12/4/2026 11:30 PM": "2026-12-04T23:30:00+08:00",
+		"2026/12/04 23:30":   "2026-12-04T23:30:00+08:00",
+		"2026/12/4 23:30":    "2026-12-04T23:30:00+08:00",
+		"2026-12-04 23:30":   "2026-12-04T23:30:00+08:00",
+		"2026-12-4 23:30":    "2026-12-04T23:30:00+08:00",
+	}
+	for input, want := range cases {
+		if got := parseMikanPageDate(input); got != want {
+			t.Fatalf("parseMikanPageDate(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

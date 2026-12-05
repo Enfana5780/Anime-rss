@@ -46,11 +46,20 @@ func Compute(now time.Time, cfg Config, st model.Schedule) Result {
 	candidateT := util.StartOfDay(now).AddDate(0, 0, -daysSince).Add(time.Duration(tHour)*time.Hour + time.Duration(tMin)*time.Minute)
 	a := candidateT.Add(-15 * time.Minute)
 	if now.Before(a) {
-		candidateT = candidateT.AddDate(0, 0, -7)
-		a = candidateT.Add(-15 * time.Minute)
+		res := Result{
+			WeekKey:       util.CSTDate(candidateT),
+			MissedWeeks:   st.MissedWeeks,
+			MissedWeekKey: st.MissedWeekKey,
+			WindowStart:   a,
+			WindowMissed:  candidateT.Add(240 * time.Minute),
+			WindowEnd:     candidateT.Add(240 * time.Minute),
+		}
+		res.State = "DAILY"
+		res.NextPollAt = earliest(nextDaily(now, cfg.DailyCheck), a)
+		return res
 	}
-	d := candidateT.Add(60 * time.Minute)
-	q := firstAtOrAfter(d, 2, 0)
+	highEnd := candidateT.Add(60 * time.Minute)
+	mediumEnd := candidateT.Add(240 * time.Minute)
 	weekKey := util.CSTDate(candidateT)
 
 	res := Result{
@@ -59,60 +68,42 @@ func Compute(now time.Time, cfg Config, st model.Schedule) Result {
 		MissedWeeks:   st.MissedWeeks,
 		MissedWeekKey: st.MissedWeekKey,
 		WindowStart:   a,
-		WindowMissed:  d,
-		WindowEnd:     q,
+		WindowMissed:  mediumEnd,
+		WindowEnd:     mediumEnd,
 	}
 	if st.WeekKey != weekKey {
 		res.FoundThisWeek = false
 	}
 	hiatus := res.MissedWeeks >= cfg.HiatusWeeks
 
-	inWindow := !now.Before(a) && now.Before(q)
-	if inWindow {
-		if res.FoundThisWeek {
-			res.State = "DAILY"
-			res.NextPollAt = nextDaily(now, cfg.DailyCheck)
-			return res
-		}
-		if now.Before(d) {
-			res.State = "ARMED"
-			next := nextOnGrid(now, a, cfg.HighInterval)
-			if !next.Before(d) {
-				next = d
-			}
-			res.NextPollAt = next
-			return res
-		}
-		// Missing this week's episode. Mark once, only when the check at/after D
-		// has actually run (Compute is called by the poller after a check).
-		if res.MissedWeekKey != weekKey {
-			res.MissedWeeks++
-			res.MissedWeekKey = weekKey
-			hiatus = res.MissedWeeks >= cfg.HiatusWeeks
-		}
-		if hiatus {
-			res.State = "HIATUS"
-		} else {
-			res.State = "MISSED"
-		}
-		next := nextHourly(now, d)
-		if next.After(q) || next.Equal(q) {
-			next = q
-		}
-		res.NextPollAt = next
+	if res.FoundThisWeek {
+		res.State = "DAILY"
+		res.NextPollAt = nextDaily(now, cfg.DailyCheck)
 		return res
 	}
-
-	// Outside the window. If the window just ended without a new episode, the
-	// MISSED check already recorded it; make sure DAILY/HIATUS takes over.
-	if res.MissedWeeks >= cfg.HiatusWeeks {
+	if now.Before(highEnd) {
+		res.State = "ARMED"
+		res.NextPollAt = nextOnGrid(now, a, cfg.HighInterval)
+		return res
+	}
+	if now.Before(mediumEnd) {
+		res.State = "MEDIUM"
+		res.NextPollAt = nextMedium(now, candidateT)
+		return res
+	}
+	// The high and medium windows are over. Mark the week missed once, then
+	// return to the daily schedule instead of continuing hourly all day.
+	if res.MissedWeekKey != weekKey {
+		res.MissedWeeks++
+		res.MissedWeekKey = weekKey
+		hiatus = res.MissedWeeks >= cfg.HiatusWeeks
+	}
+	if hiatus {
 		res.State = "HIATUS"
 	} else {
-		res.State = "DAILY"
+		res.State = "MISSED"
 	}
-	nextDailyAt := nextDaily(now, cfg.DailyCheck)
-	nextA := nextWindowStart(now, weekday, tHour, tMin)
-	res.NextPollAt = earliest(nextDailyAt, nextA)
+	res.NextPollAt = earliest(nextDaily(now, cfg.DailyCheck), nextWindowStart(now, weekday, tHour, tMin))
 	return res
 }
 
@@ -153,6 +144,16 @@ func nextOnGrid(now, origin time.Time, interval time.Duration) time.Time {
 	return origin.Add(n * interval)
 }
 
+func nextMedium(now, t time.Time) time.Time {
+	for _, minutes := range []int{120, 180, 240} {
+		next := t.Add(time.Duration(minutes) * time.Minute)
+		if next.After(now) {
+			return next
+		}
+	}
+	return t.Add(240 * time.Minute)
+}
+
 func nextHourly(now, origin time.Time) time.Time {
 	if now.Before(origin) {
 		return origin
@@ -176,6 +177,32 @@ func earliest(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// LearnWindowStart picks the earliest recent publish time as the check window
+// start. Times before noon are treated as an extension of the previous night
+// so a 23:25 episode and a 01:25 episode compare correctly.
+func LearnWindowStart(samples []time.Time, defaultT string) (string, bool) {
+	if len(samples) < 3 {
+		return defaultT, false
+	}
+	if len(samples) > 4 {
+		samples = samples[len(samples)-4:]
+	}
+	earliest := 24 * 60
+	for _, s := range samples {
+		s = s.In(util.CST)
+		m := s.Hour()*60 + s.Minute()
+		if m < 12*60 {
+			m += 24 * 60
+		}
+		if m < earliest {
+			earliest = m
+		}
+	}
+	earliest %= 24 * 60
+	t := time.Date(2000, 1, 1, earliest/60, earliest%60, 0, 0, util.CST)
+	return t.Format("15:04"), true
 }
 
 // LearnT takes the median clock time of up to four samples. It returns the

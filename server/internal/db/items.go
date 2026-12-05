@@ -137,17 +137,6 @@ func (db *DB) ListSubscriptionItems(subID int64, limit int) ([]model.RSSItem, er
 	return out, rows.Err()
 }
 
-func (db *DB) MaxEpisodeForSubscription(subID int64) float64 {
-	var max sql.NullFloat64
-	_ = db.SQL.QueryRow(`SELECT MAX(episode) FROM download_records WHERE subscription_id=? AND status IN ('sent','completed')`, subID).Scan(&max)
-	var max2 sql.NullFloat64
-	_ = db.SQL.QueryRow(`SELECT MAX(episode) FROM rss_items WHERE subscription_id=? AND is_batch=0`, subID).Scan(&max2)
-	if max2.Float64 > max.Float64 {
-		return max2.Float64
-	}
-	return max.Float64
-}
-
 func (db *DB) SubscriptionEpisodeRange(subID int64) (int, int) {
 	var lo, hi sql.NullInt64
 	_ = db.SQL.QueryRow(`SELECT MIN(e), MAX(e) FROM (

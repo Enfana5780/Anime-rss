@@ -18,7 +18,7 @@ func TestRecordFillLog(t *testing.T) {
 	defer d.Close()
 	a := &App{DB: d, Log: util.DiscardLogger()}
 	sub := &model.Subscription{ID: 5, Title: "Show"}
-	a.recordFillLog(sub, "daily_fill", time.Now(), []model.DownloadRecord{{Status: "sent"}}, nil)
+	a.recordFillLog(sub, "manual_fill", time.Now(), []model.DownloadRecord{{Status: "sent"}}, nil)
 	logs, err := d.ListCheckLogs(&sub.ID, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +27,7 @@ func TestRecordFillLog(t *testing.T) {
 		t.Fatalf("logs = %+v", logs)
 	}
 	got := logs[0]
-	if got.Trigger != "daily_fill" || got.Status != "success" || got.Pushed != 1 || got.Failed != 0 {
+	if got.Trigger != "manual_fill" || got.Status != "success" || got.Pushed != 1 || got.Failed != 0 {
 		t.Fatalf("log = %+v", got)
 	}
 }

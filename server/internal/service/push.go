@@ -117,7 +117,11 @@ func (a *App) pushOneWith(ctx context.Context, sub *model.Subscription, anime *m
 		rec := a.recordFor(sub, anime, it, "failed", "无法创建保存目录", savePath, nil, "", err.Error())
 		return rec, err
 	}
-	if it.InfoHash != "" && a.DB.ItemPushed(it.InfoHash) {
+	// Global infohash dedupe only applies to manual pushes that are not tied
+	// to a subscription. For a subscription we rely on its own download
+	// records below, so removing/re-adding a subscription can fetch the same
+	// torrent again.
+	if sub == nil && it.InfoHash != "" && a.DB.ItemPushed(it.InfoHash) {
 		rec := a.recordFor(sub, anime, it, "duplicate", "该 infohash 已推送", savePath, nil, "", "")
 		return rec, nil
 	}
@@ -571,10 +575,7 @@ func (a *App) buildFillPreview(sub *model.Subscription, anime *model.Anime, item
 			latest = e
 		}
 	}
-	total := 0
-	if anime != nil {
-		total = anime.TotalEpisodes
-	}
+	total := a.knownMaxEpisode(sub, anime, existing)
 	if total == 0 {
 		total = int(latest)
 	}

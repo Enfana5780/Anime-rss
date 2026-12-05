@@ -58,6 +58,7 @@ export const statusText = {
 export const scheduleText = {
   DAILY: '日常',
   ARMED: '高频窗口',
+  MEDIUM: '中频窗口',
   MISSED: '本周停更',
   FOUND: '本周已更新',
   HIATUS: '疑似停更',
