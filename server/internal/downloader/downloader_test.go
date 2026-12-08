@@ -232,3 +232,71 @@ func TestQBittorrentRetriesPostBodyAfter403(t *testing.T) {
 		t.Fatalf("add attempts = %d, want 2", adds)
 	}
 }
+
+func TestQBittorrentLogin204WithPortCookie(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "QBT_SID_8080", Value: "ok", Path: "/"})
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v2/app/version":
+			if c, err := r.Cookie("QBT_SID_8080"); err != nil || c.Value != "ok" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte("v5.3.1"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	q := NewQBittorrent(srv.URL, "admin", "secret", 5*time.Second)
+	v, err := q.Test(context.Background())
+	if err != nil || v != "v5.3.1" {
+		t.Fatalf("Test = %q, %v", v, err)
+	}
+}
+
+func TestQBittorrentLogin401(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	q := NewQBittorrent(srv.URL, "admin", "wrong", 5*time.Second)
+	if _, err := q.Test(context.Background()); err == nil || !strings.Contains(err.Error(), "用户名或密码错误") {
+		t.Fatalf("Test error = %v, want credentials error", err)
+	}
+}
+
+func TestQBittorrentRetriesAfter401(t *testing.T) {
+	versionCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "QBT_SID_8080", Value: "ok", Path: "/"})
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v2/app/version":
+			versionCalls++
+			if versionCalls == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if c, err := r.Cookie("QBT_SID_8080"); err != nil || c.Value != "ok" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte("v5.3.1"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	q := NewQBittorrent(srv.URL, "admin", "secret", 5*time.Second)
+	v, err := q.Test(context.Background())
+	if err != nil || v != "v5.3.1" {
+		t.Fatalf("Test = %q, %v", v, err)
+	}
+	if versionCalls != 2 {
+		t.Fatalf("version calls = %d, want 2", versionCalls)
+	}
+}

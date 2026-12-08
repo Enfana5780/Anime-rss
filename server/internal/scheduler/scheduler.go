@@ -78,7 +78,11 @@ func Compute(now time.Time, cfg Config, st model.Schedule) Result {
 
 	if res.FoundThisWeek {
 		res.State = "DAILY"
-		res.NextPollAt = nextDaily(now, cfg.DailyCheck)
+		// Do not wait past the next weekly window. This matters for early
+		// morning shows (for example Sunday 00:30): the previous evening's
+		// daily check must arm the upcoming 00:15 window instead of sleeping
+		// until 21:00 the next day.
+		res.NextPollAt = earliest(nextDaily(now, cfg.DailyCheck), nextWindowStart(now, weekday, tHour, tMin))
 		return res
 	}
 	if now.Before(highEnd) {
@@ -189,7 +193,10 @@ func LearnWindowStart(samples []time.Time, defaultT string) (string, bool) {
 	if len(samples) > 4 {
 		samples = samples[len(samples)-4:]
 	}
-	earliest := 24 * 60
+	// Normalized values are in [0, 2880): after-midnight times get +24h.
+	// Initialise above that range so a show whose samples are all after
+	// midnight (for example 00:30) still yields the correct clock time.
+	earliest := 48 * 60
 	for _, s := range samples {
 		s = s.In(util.CST)
 		m := s.Hour()*60 + s.Minute()

@@ -127,11 +127,27 @@ ${text}"
           <el-form-item label="经代理"><el-switch v-model="form.config.proxy" /></el-form-item>
         </template>
         <template v-else-if="form.channel === 'astrbot'">
-          <el-form-item label="API 地址"><el-input v-model="form.config.url" placeholder="http://127.0.0.1:6185/api/..." /></el-form-item>
-          <el-form-item label="Token"><el-input v-model="form.config.token" type="password" show-password /></el-form-item>
-          <el-form-item label="Session ID"><el-input v-model="form.config.session_id" /></el-form-item>
-          <el-form-item label="Target"><el-input v-model="form.config.target" /></el-form-item>
-          <el-form-item label="正文模板"><el-input v-model="form.config.body" type="textarea" :rows="2" placeholder="留空发送默认 JSON" /></el-form-item>
+          <el-form-item label="API 地址">
+            <el-input v-model="form.config.url" placeholder="http://127.0.0.1:6185" />
+            <div class="small muted">只填到端口即可，程序会自动补全 /api/v1/im/messages</div>
+          </el-form-item>
+          <el-form-item label="API Key">
+            <el-input v-model="form.config.token" type="password" show-password placeholder="abk_..." />
+            <div class="small muted">AstrBot WebUI → 设置 → OpenAPI 创建；发送需要 im 权限，获取 UMO 需要 data 权限</div>
+          </el-form-item>
+          <el-form-item label="UMO">
+            <el-input v-model="form.config.umo" placeholder="aiocqhttp:FriendMessage:123456" />
+            <div class="small muted">在目标会话发送 /sid 获取 UMO</div>
+          </el-form-item>
+          <el-form-item label="会话">
+            <el-button size="small" :loading="astrbotUmoLoading" @click="loadAstrbotUmos">获取 UMO 列表</el-button>
+            <el-select v-if="astrbotUmos.length" v-model="form.config.umo" filterable style="width:100%;margin-top:8px" placeholder="选择 UMO">
+              <el-option v-for="u in astrbotUmos" :key="u.umo" :label="u.display_name || u.umo" :value="u.umo">
+                <span>{{ u.display_name || u.umo }}</span>
+                <span class="small muted" style="margin-left:8px">{{ u.umo }}</span>
+              </el-option>
+            </el-select>
+          </el-form-item>
           <el-form-item label="经代理"><el-switch v-model="form.config.proxy" /></el-form-item>
         </template>
 
@@ -174,6 +190,8 @@ const saving = ref(false)
 const notifyTemplate = ref('')
 const templateSaving = ref(false)
 const testing = ref(0)
+const astrbotUmos = ref([])
+const astrbotUmoLoading = ref(false)
 const dialogVisible = ref(false)
 const editing = ref(null)
 const form = reactive(emptyForm())
@@ -210,18 +228,53 @@ async function saveTemplate() {
 }
 function openCreate() {
   editing.value = null
+  astrbotUmos.value = []
   Object.assign(form, emptyForm())
   dialogVisible.value = true
 }
 function openEdit(row) {
   editing.value = row
+  astrbotUmos.value = []
   const cfg = { ...(row.config || {}) }
+  if (row.channel === 'astrbot' && !cfg.url) cfg.url = 'http://127.0.0.1:6185'
   if (cfg.headers && !cfg.headersText) cfg.headersText = typeof cfg.headers === 'string' ? cfg.headers : JSON.stringify(cfg.headers, null, 2)
   Object.assign(form, { ...emptyForm(), ...row, config: cfg, events: [...(row.events || [])] })
   dialogVisible.value = true
 }
-function onChannelChange() {
-  form.config = { proxy: false, port: 587, tls: 'starttls', method: 'POST', server: 'https://api.day.app', headersText: '' }
+function onChannelChange(channel) {
+  astrbotUmos.value = []
+  if (channel === 'astrbot') {
+    form.config = { proxy: false, url: 'http://127.0.0.1:6185', token: '', umo: '' }
+  } else {
+    form.config = { proxy: false, port: 587, tls: 'starttls', method: 'POST', server: 'https://api.day.app', headersText: '' }
+  }
+}
+
+async function loadAstrbotUmos() {
+  if (!form.config.url) {
+    ElMessage.warning('请先填写 API 地址')
+    return
+  }
+  if (!form.config.token && !editing.value) {
+    ElMessage.warning('请先填写 API Key')
+    return
+  }
+  astrbotUmoLoading.value = true
+  try {
+    const body = { url: form.config.url, token: form.config.token || '', proxy: !!form.config.proxy }
+    if (editing.value) body.id = editing.value.id
+    const res = await api.post('/notifications/astrbot/umos', body)
+    astrbotUmos.value = res.umos || []
+    if (!astrbotUmos.value.length) {
+      ElMessage.warning('没有获取到已知会话，请在目标会话发送 /sid 后重试，或手动填写 UMO')
+    } else {
+      ElMessage.success(`已获取 ${astrbotUmos.value.length} 个会话`)
+    }
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    astrbotUmoLoading.value = false
+  }
 }
 async function save() {
   saving.value = true
@@ -229,6 +282,11 @@ async function save() {
     const cfg = { ...form.config }
     if (form.channel === 'webhook' && cfg.headersText) {
       try { cfg.headers = JSON.parse(cfg.headersText) } catch { delete cfg.headers }
+    }
+    if (form.channel === 'astrbot') {
+      delete cfg.session_id
+      delete cfg.target
+      delete cfg.body
     }
     delete cfg.headersText
     const body = { name: form.name, channel: form.channel, config: cfg, events: form.events, enabled: form.enabled, sort: form.sort, retry: form.retry, template: form.template }

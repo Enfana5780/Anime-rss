@@ -240,6 +240,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("PUT "+Prefix+"/notifications/{id}", s.updateNotification)
 	mux.HandleFunc("DELETE "+Prefix+"/notifications/{id}", s.deleteNotification)
 	mux.HandleFunc("POST "+Prefix+"/notifications/{id}/test", s.testNotification)
+	mux.HandleFunc("POST "+Prefix+"/notifications/astrbot/umos", s.astrbotUmos)
 	mux.HandleFunc("PUT "+Prefix+"/notifications/template", s.notificationTemplate)
 	mux.HandleFunc("GET "+Prefix+"/notifications/logs", s.notificationLogs)
 	mux.HandleFunc("GET "+Prefix+"/check-logs", s.checkLogs)

@@ -164,6 +164,43 @@ func (s *Server) notificationLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, logs)
 }
 
+func notificationCfgString(cfg map[string]any, key string) string {
+	if v, ok := cfg[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func (s *Server) astrbotUmos(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID    int64  `json:"id"`
+		URL   string `json:"url"`
+		Token string `json:"token"`
+		Proxy bool   `json:"proxy"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, 400, "bad_request", "请求格式无效", err.Error())
+		return
+	}
+	if req.ID > 0 {
+		if n, err := s.App.DB.GetNotification(req.ID); err == nil {
+			stored := decryptNotificationConfig(s, n.ConfigJSON)
+			if strings.TrimSpace(req.URL) == "" {
+				req.URL = notificationCfgString(stored, "url")
+			}
+			if strings.TrimSpace(req.Token) == "" || strings.HasPrefix(strings.TrimSpace(req.Token), "**") {
+				req.Token = notificationCfgString(stored, "token")
+			}
+		}
+	}
+	umos, err := s.App.AstrBotUMOs(req.URL, req.Token, req.Proxy)
+	if err != nil {
+		writeError(w, 502, "astrbot_umos_failed", err.Error(), nil)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "umos": umos})
+}
+
 func (s *Server) notificationTemplate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Template string `json:"template"`

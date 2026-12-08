@@ -21,7 +21,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"authorized_paths": s.App.Paths.Authorized(),
 		"app": map[string]any{
 			"display_name": "番剧订阅", "english_name": "Anime RSS", "appname": "animerss",
-			"version": "0.4.13", "maintainer": "Enfana5780", "license": "MIT",
+			"version": "0.4.15", "maintainer": "Enfana5780", "license": "MIT",
 			"tmdb_enabled": false,
 		},
 		"disclaimer": "本工具为中立的技术辅助工具，不存储或分发任何内容。订阅源、下载器与代理均需用户自行配置，用户对内容的合法使用负责。",
@@ -180,7 +180,7 @@ func (s *Server) metadataSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"bangumi": map[string]any{
 			"base_url":   s.App.DB.GetSetting("bangumi_api_base"),
-			"user_agent": valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.13 (+https://github.com/Enfana5780/anime-rss)"),
+			"user_agent": valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)"),
 			"enabled":    true,
 		},
 		"mikan":    map[string]any{"enabled": true, "use_page": true},

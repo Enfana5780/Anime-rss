@@ -148,3 +148,41 @@ func TestLearnScheduleUsesEarliestNightWeekday(t *testing.T) {
 }
 
 func floatPtr(v float64) *float64 { return &v }
+
+func TestLearnScheduleIgnoresReplacementVersion(t *testing.T) {
+	items := []model.RSSItem{
+		// A v2 replacement published on Tuesday 22:00 must not move the
+		// schedule of a Sunday 00:30 show.
+		{Episode: floatPtr(9), Version: 2, PublishedAtCST: "2026-12-01T22:00:00+08:00"},
+		{Episode: floatPtr(11), Version: 2, PublishedAtCST: "2026-12-01T22:00:00+08:00"},
+		{Episode: floatPtr(10), PublishedAtCST: "2026-11-29T00:30:00+08:00"},
+		{Episode: floatPtr(9), PublishedAtCST: "2026-11-22T00:30:00+08:00"},
+		{Episode: floatPtr(8), PublishedAtCST: "2026-11-15T00:30:00+08:00"},
+		{Episode: floatPtr(7), PublishedAtCST: "2026-11-08T00:30:00+08:00"},
+	}
+	gotT, gotWD, samples, ok := learnScheduleFromItems(items)
+	if !ok {
+		t.Fatal("expected schedule to be learned")
+	}
+	if gotT != "00:30" {
+		t.Fatalf("T = %q, want 00:30", gotT)
+	}
+	if gotWD != 0 {
+		t.Fatalf("weekday = %d, want 0 (Sunday)", gotWD)
+	}
+	if len(samples) != 4 {
+		t.Fatalf("samples = %d, want 4 v1 episodes", len(samples))
+	}
+}
+
+func TestLatestExistingEpisodeIgnoresReplacementVersion(t *testing.T) {
+	ep9 := 9.0
+	items := []model.RSSItem{
+		{Episode: &ep9, Version: 1, PublishedAtCST: "2026-11-22T00:30:00+08:00"},
+		{Episode: &ep9, Version: 2, PublishedAtCST: "2026-12-01T22:00:00+08:00"},
+	}
+	since := time.Date(2026, 11, 29, 0, 15, 0, 0, util.CST)
+	if latestExistingEpisodePublishedSince(items, map[int]bool{9: true}, since) {
+		t.Fatal("v2 replacement must not count as this week's new episode")
+	}
+}

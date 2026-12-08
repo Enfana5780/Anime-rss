@@ -609,9 +609,17 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 				sch.WeekdayCST = wd
 				cfg.Weekday = wd
 			}
+			// Replace the stored samples instead of appending: old samples may
+			// have been poisoned by a v2 replacement release (for example a
+			// Tuesday 22:00 v2 shifting a Sunday 00:30 show).
+			fresh := make([]string, 0, len(samples))
 			for _, sample := range samples {
-				sch.LearnedSamples = appendSample(sch.LearnedSamples, util.FormatTime(sample))
+				fresh = append(fresh, util.FormatTime(sample))
 			}
+			if len(fresh) > 4 {
+				fresh = fresh[len(fresh)-4:]
+			}
+			sch.LearnedSamples = fresh
 		}
 	}
 	result = &CheckResult{CheckedAt: util.NowString(), Fetched: len(items)}
@@ -772,7 +780,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 			if isNew {
 				result.NewEpisode = true
 			}
-			if selected[i].PublishedAtCST != "" {
+			if selected[i].Version <= 1 && selected[i].PublishedAtCST != "" {
 				sch.LearnedSamples = appendSample(sch.LearnedSamples, selected[i].PublishedAtCST)
 			}
 			if anime != nil && anime.Status == "hiatus" {
@@ -1088,6 +1096,9 @@ func latestExistingEpisodePublishedSince(items []model.RSSItem, existing map[int
 	bestAt := time.Time{}
 	for _, it := range items {
 		if it.IsBatch || it.Episode == nil {
+			continue
+		}
+		if it.Version > 1 {
 			continue
 		}
 		ep := *it.Episode
@@ -1431,8 +1442,7 @@ func manualWeekdayValue(sub *model.Subscription) (int, bool) {
 }
 
 func learnScheduleFromItems(items []model.RSSItem) (string, int, []time.Time, bool) {
-	var samples []time.Time
-	seen := map[float64]bool{}
+	byEpisode := map[float64]time.Time{}
 	for _, it := range items {
 		if it.IsBatch || it.Episode == nil || it.PublishedAtCST == "" {
 			continue
@@ -1440,15 +1450,27 @@ func learnScheduleFromItems(items []model.RSSItem) (string, int, []time.Time, bo
 		if it.Kind != "" && it.Kind != "tv" {
 			continue
 		}
+		// v2/v3 releases are replacements, not new episodes. They must not
+		// influence the weekly T or weekday.
+		if it.Version > 1 {
+			continue
+		}
 		ep := *it.Episode
-		if ep <= 0 || seen[ep] {
+		if ep <= 0 {
 			continue
 		}
 		t, err := util.ParseTime(it.PublishedAtCST)
 		if err != nil || t.IsZero() {
 			continue
 		}
-		seen[ep] = true
+		// Keep the earliest v1 release for each episode so duplicate subgroup
+		// entries or a later re-upload cannot move the schedule.
+		if prev, ok := byEpisode[ep]; !ok || t.Before(prev) {
+			byEpisode[ep] = t
+		}
+	}
+	samples := make([]time.Time, 0, len(byEpisode))
+	for _, t := range byEpisode {
 		samples = append(samples, t)
 	}
 	if len(samples) < 3 {
@@ -1469,7 +1491,7 @@ func earliestNightWeekday(samples []time.Time) int {
 	if len(samples) > 4 {
 		samples = samples[len(samples)-4:]
 	}
-	bestMin := 24 * 60
+	bestMin := 48 * 60
 	weekday := -1
 	for _, s := range samples {
 		s = s.In(util.CST)

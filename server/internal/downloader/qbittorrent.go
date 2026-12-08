@@ -47,16 +47,27 @@ func (q *QBittorrent) login(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode == 403 {
-		return fmt.Errorf("qBittorrent 拒绝请求（Host/Origin 校验），请检查地址是否与 WebUI 一致")
-	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("qBittorrent 登录返回 %d", resp.StatusCode)
-	}
-	if strings.Contains(strings.ToLower(string(body)), "fails") {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// qBittorrent <= 5.1 returns 200 with "Ok." or "Fails.".
+		if strings.Contains(strings.ToLower(string(body)), "fails") {
+			return fmt.Errorf("qBittorrent 用户名或密码错误")
+		}
+		return nil
+	case http.StatusNoContent:
+		// qBittorrent 5.2.0+ returns 204 No Content on success.
+		return nil
+	case http.StatusUnauthorized:
 		return fmt.Errorf("qBittorrent 用户名或密码错误")
+	case http.StatusForbidden:
+		return fmt.Errorf("qBittorrent 拒绝登录（IP 被封禁或 Host/Origin 校验失败）")
+	default:
+		reason := strings.TrimSpace(string(body))
+		if reason == "" {
+			return fmt.Errorf("qBittorrent 登录返回 %d", resp.StatusCode)
+		}
+		return fmt.Errorf("qBittorrent 登录返回 %d: %s", resp.StatusCode, reason)
 	}
-	return nil
 }
 
 func (q *QBittorrent) do(ctx context.Context, method, path string, body io.Reader, contentType string) (*http.Response, error) {
@@ -96,7 +107,9 @@ func (q *QBittorrent) doBytes(ctx context.Context, method, path string, payload 
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == 403 {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// Expired/invalid session cookies return 401 on qBittorrent 5.2+;
+		// older versions and host-validation failures use 403.
 		_ = resp.Body.Close()
 		if err := q.login(ctx); err != nil {
 			return nil, err

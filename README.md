@@ -7,7 +7,7 @@
   ![go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)
   ![vue](https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vue.js&logoColor=white)
   ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
-  ![version](https://img.shields.io/badge/version-0.4.13-0ea5e9?style=flat-square)
+  ![version](https://img.shields.io/badge/version-0.4.15-0ea5e9?style=flat-square)
   [![GitHub](https://img.shields.io/badge/GitHub-Anime--rss-181717?style=flat-square&logo=github)](https://github.com/Enfana5780/Anime-rss)
 </div>
 

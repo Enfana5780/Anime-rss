@@ -17,7 +17,7 @@ func TestMigrateV11UpdatesOldDailyDefault(t *testing.T) {
 	if err := d.SetSetting("bangumi_user_agent", "AnimeRSS/0.4.6 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.SQL.Exec(`DELETE FROM schema_migrations WHERE version IN (11,12,13,14,15,16,17)`); err != nil {
+	if _, err := d.SQL.Exec(`DELETE FROM schema_migrations WHERE version IN (11,12,13,14,15,16,17,18,19)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Close(); err != nil {
@@ -32,14 +32,14 @@ func TestMigrateV11UpdatesOldDailyDefault(t *testing.T) {
 	if got := d.GetSetting("daily_check"); got != "21:00" {
 		t.Fatalf("daily_check = %q, want 21:00", got)
 	}
-	if got := d.GetSetting("bangumi_user_agent"); got != "AnimeRSS/0.4.13 (+https://github.com/Enfana5780/anime-rss)" {
+	if got := d.GetSetting("bangumi_user_agent"); got != "AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)" {
 		t.Fatalf("user agent = %q", got)
 	}
 	var n int
-	if err := d.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version IN (11,12,13,14,15,16,17)`).Scan(&n); err != nil {
+	if err := d.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version IN (11,12,13,14,15,16,17,18,19)`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 7 {
-		t.Fatalf("migration 11-17 count = %d", n)
+	if n != 9 {
+		t.Fatalf("migration 11-19 count = %d", n)
 	}
 }

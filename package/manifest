@@ -1,5 +1,5 @@
 appname=animerss
-version=0.4.13
+version=0.4.15
 display_name=番剧订阅
 desc=Anime RSS 番剧订阅：浏览新番周表，按字幕组自动获取新集并推送到 qBittorrent、Transmission 或 aria2。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=animerss.main
 ctl_stop=true
 checkport=false
 disable_authorization_path=false
-changelog=0.4.13：修复旧订阅的全局已推送记录阻止新订阅推送同一集；星期改为按 Mikan 最早夜间发布时间学习（某暗部从周日修正为周五）；最新集已存在时也标记本周已更新并回到日常；下次检查时间不再换行；偏移按本季首个文件−1计算，缺集同时显示原始集数。
+changelog=0.4.15：兼容 qBittorrent 5.2+ 登录返回 204/401 和 QBT_SID 会话；AstrBot 改用官方 API Key + UMO + /api/v1/im/messages，支持获取会话列表；合并 0.4.14 的 v2 洗版、凌晨窗口修复。

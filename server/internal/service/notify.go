@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net"
@@ -363,26 +364,176 @@ func (a *App) sendWebhook(cfg map[string]any, subject, text string, data NotifyD
 	return a.notifyRequest(rawURL, method, headers, payload, cfgBool(cfg, "proxy"), 25*time.Second)
 }
 
-func (a *App) sendAstrBot(cfg map[string]any, subject, text string, data NotifyData) error {
-	rawURL := cfgString(cfg, "url")
-	if rawURL == "" {
-		return fmt.Errorf("AstrBot 需要 API 地址")
+type AstrBotUMO struct {
+	UMO         string `json:"umo"`
+	DisplayName string `json:"display_name,omitempty"`
+	Platform    string `json:"platform,omitempty"`
+	MessageType string `json:"message_type,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+}
+
+var errAstrBotEndpointNotFound = errors.New("astrbot endpoint not found")
+
+func astrbotBaseURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = "http://127.0.0.1:6185"
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		raw = "http://" + raw
+	}
+	raw = strings.TrimRight(raw, "/")
+	for _, suffix := range []string{
+		"/api/v1/im/messages", "/api/v1/im/message", "/api/v1/sessions/active-umos",
+		"/api/v1/im", "/api/v1", "/api",
+	} {
+		if strings.HasSuffix(raw, suffix) {
+			raw = strings.TrimSuffix(raw, suffix)
+			break
+		}
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+func astrbotEndpoint(raw, path string) string {
+	return astrbotBaseURL(raw) + path
+}
+
+type astrbotEnvelope struct {
+	Status  string          `json:"status"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func astrbotDetail(body []byte) string {
+	var env astrbotEnvelope
+	if json.Unmarshal(body, &env) == nil && strings.TrimSpace(env.Message) != "" {
+		return strings.TrimSpace(env.Message)
+	}
+	text := strings.TrimSpace(string(body))
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	return text
+}
+
+func (a *App) astrbotDo(method, rawURL, token string, payload []byte, proxy bool) (*httpclient.Response, error) {
+	mode := "direct"
+	if proxy {
+		mode = "proxy"
 	}
 	headers := map[string]string{"Content-Type": "application/json"}
-	if token := cfgString(cfg, "token"); token != "" {
-		headers["Authorization"] = "Bearer " + token
+	if token != "" {
+		headers["X-API-Key"] = token
 	}
-	body := map[string]any{
-		"message": text, "title": subject,
-		"session_id": cfgString(cfg, "session_id"),
-		"target":     cfgString(cfg, "target"),
-		"event":      data.Event,
+	resp, err := a.Client.Do(ctxBackground(), rawURL, httpclient.RequestOptions{
+		SourceID: "notify", ProxyMode: mode, Method: method, Headers: headers, Body: payload, Timeout: 25 * time.Second,
+	})
+	if resp == nil {
+		if err != nil {
+			return nil, fmt.Errorf("AstrBot 连接失败: %w", err)
+		}
+		return nil, fmt.Errorf("AstrBot 连接失败")
 	}
-	if tpl := cfgString(cfg, "body"); tpl != "" {
-		return a.notifyRequest(rawURL, "POST", headers, []byte(renderNotify(tpl, data)), cfgBool(cfg, "proxy"), 25*time.Second)
+	switch {
+	case resp.Status == 404:
+		return resp, errAstrBotEndpointNotFound
+	case resp.Status == 401:
+		return resp, fmt.Errorf("AstrBot API Key 无效或未授权")
+	case resp.Status == 403:
+		detail := astrbotDetail(resp.Body)
+		if detail != "" {
+			return resp, fmt.Errorf("AstrBot API Key 权限不足：%s", detail)
+		}
+		return resp, fmt.Errorf("AstrBot API Key 权限不足")
+	case resp.Status >= 400:
+		detail := astrbotDetail(resp.Body)
+		if detail == "" {
+			return resp, fmt.Errorf("AstrBot 返回 %d", resp.Status)
+		}
+		return resp, fmt.Errorf("AstrBot 返回 %d：%s", resp.Status, detail)
 	}
-	payload, _ := json.Marshal(body)
-	return a.notifyRequest(rawURL, "POST", headers, payload, cfgBool(cfg, "proxy"), 25*time.Second)
+	var env astrbotEnvelope
+	if json.Unmarshal(resp.Body, &env) == nil && env.Status != "" && env.Status != "ok" {
+		msg := strings.TrimSpace(env.Message)
+		if msg == "" {
+			msg = "未知错误"
+		}
+		return resp, fmt.Errorf("AstrBot 返回错误：%s", msg)
+	}
+	return resp, nil
+}
+
+func (a *App) sendAstrBot(cfg map[string]any, subject, text string, data NotifyData) error {
+	umo := cfgString(cfg, "umo")
+	if umo == "" {
+		return fmt.Errorf("AstrBot 需要 UMO，请在目标会话发送 /sid 获取后填写")
+	}
+	token := cfgString(cfg, "token")
+	if token == "" {
+		return fmt.Errorf("AstrBot 需要 API Key，请在 AstrBot 设置 → OpenAPI 创建")
+	}
+	payload, _ := json.Marshal(map[string]string{"umo": umo, "message": text})
+	rawURL := cfgString(cfg, "url")
+	proxy := cfgBool(cfg, "proxy")
+	_, err := a.astrbotDo("POST", astrbotEndpoint(rawURL, "/api/v1/im/messages"), token, payload, proxy)
+	if errors.Is(err, errAstrBotEndpointNotFound) {
+		// Older AstrBot versions only expose the singular path.
+		_, err = a.astrbotDo("POST", astrbotEndpoint(rawURL, "/api/v1/im/message"), token, payload, proxy)
+	}
+	return err
+}
+
+func (a *App) AstrBotUMOs(rawURL, token string, proxy bool) ([]AstrBotUMO, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("AstrBot 需要 API Key，请在 AstrBot 设置 → OpenAPI 创建")
+	}
+	resp, err := a.astrbotDo("GET", astrbotEndpoint(rawURL, "/api/v1/sessions/active-umos"), token, nil, proxy)
+	if errors.Is(err, errAstrBotEndpointNotFound) {
+		return nil, fmt.Errorf("当前 AstrBot 版本不支持 UMO 列表，请手动填写 UMO")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Data struct {
+			UMOs     []string `json:"umos"`
+			UMOInfos []struct {
+				UMO         string `json:"umo"`
+				DisplayName string `json:"display_name"`
+				Platform    string `json:"platform"`
+				MessageType string `json:"message_type"`
+				SessionID   string `json:"session_id"`
+			} `json:"umo_infos"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &env); err != nil {
+		return nil, fmt.Errorf("解析 AstrBot UMO 列表失败: %w", err)
+	}
+	seen := map[string]bool{}
+	out := make([]AstrBotUMO, 0, len(env.Data.UMOs))
+	for _, info := range env.Data.UMOInfos {
+		if info.UMO == "" || seen[info.UMO] {
+			continue
+		}
+		seen[info.UMO] = true
+		name := info.DisplayName
+		if name == "" {
+			name = info.UMO
+		}
+		out = append(out, AstrBotUMO{
+			UMO: info.UMO, DisplayName: name, Platform: info.Platform,
+			MessageType: info.MessageType, SessionID: info.SessionID,
+		})
+	}
+	for _, umo := range env.Data.UMOs {
+		if umo == "" || seen[umo] {
+			continue
+		}
+		seen[umo] = true
+		out = append(out, AstrBotUMO{UMO: umo, DisplayName: umo})
+	}
+	return out, nil
 }
 
 func sendEmail(cfg map[string]any, subject, body string) error {

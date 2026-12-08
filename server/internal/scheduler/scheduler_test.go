@@ -206,3 +206,38 @@ func TestLearnWindowStartUsesEarliestNightSample(t *testing.T) {
 		t.Fatalf("two samples should not learn: %q %v", got, ok)
 	}
 }
+
+func TestLearnWindowStartAfterMidnightOnly(t *testing.T) {
+	samples := []time.Time{
+		time.Date(2026, 11, 15, 0, 30, 0, 0, util.CST),
+		time.Date(2026, 11, 22, 0, 31, 0, 0, util.CST),
+		time.Date(2026, 11, 29, 1, 25, 0, 0, util.CST),
+	}
+	got, ok := LearnWindowStart(samples, "")
+	if !ok {
+		t.Fatal("expected a learned window start")
+	}
+	if got != "00:30" {
+		t.Fatalf("T = %q, want 00:30", got)
+	}
+}
+
+func TestFoundWeekArmsEarlyNextWindow(t *testing.T) {
+	cfg := Config{Weekday: 0, T: "00:30", HighInterval: 15 * time.Minute, DailyCheck: "21:00", HiatusWeeks: 3}
+	now := mustTime(t, "2026-12-05 21:00") // Saturday
+	st := model.Schedule{State: "DAILY", WeekKey: "2026-11-29", FoundThisWeek: true}
+	r := Compute(now, cfg, st)
+	if r.State != "DAILY" {
+		t.Fatalf("state = %s, want DAILY", r.State)
+	}
+	want := mustTime(t, "2026-12-06 00:15")
+	if !r.NextPollAt.Equal(want) {
+		t.Fatalf("next = %s, want %s", r.NextPollAt, want)
+	}
+
+	// At the window open the schedule must enter the high-frequency grid.
+	r = Compute(want, cfg, st)
+	if r.State != "ARMED" || !r.NextPollAt.Equal(mustTime(t, "2026-12-06 00:30")) {
+		t.Fatalf("at window open state=%s next=%s", r.State, r.NextPollAt)
+	}
+}

@@ -221,6 +221,22 @@ func (db *DB) Migrate() error {
 			"AnimeRSS/0.4.12 (+https://github.com/Enfana5780/anime-rss)")
 		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(17, ?)`, util.NowString())
 	}
+	var v18 int
+	_ = db.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=18`).Scan(&v18)
+	if v18 == 0 {
+		_, _ = db.SQL.Exec(`UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?`,
+			"AnimeRSS/0.4.14 (+https://github.com/Enfana5780/anime-rss)",
+			"AnimeRSS/0.4.13 (+https://github.com/Enfana5780/anime-rss)")
+		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(18, ?)`, util.NowString())
+	}
+	var v19 int
+	_ = db.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=19`).Scan(&v19)
+	if v19 == 0 {
+		_, _ = db.SQL.Exec(`UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?`,
+			"AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)",
+			"AnimeRSS/0.4.14 (+https://github.com/Enfana5780/anime-rss)")
+		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(19, ?)`, util.NowString())
+	}
 	return db.seed()
 }
 
@@ -521,7 +537,7 @@ func (db *DB) seed() error {
 		"site_request_interval": "2",
 		"last_health_check":     "",
 		"bangumi_api_base":      "https://api.bgm.tv",
-		"bangumi_user_agent":    "AnimeRSS/0.4.13 (+https://github.com/Enfana5780/anime-rss)",
+		"bangumi_user_agent":    "AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)",
 		"geox_url":              "",
 		"postprocess_enabled":   "false",
 		"rename_mode":           "pn",
