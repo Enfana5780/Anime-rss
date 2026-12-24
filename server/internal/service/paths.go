@@ -74,11 +74,12 @@ func (p *Paths) ValidateSaveRoot(root string) error {
 	} else {
 		return fmt.Errorf("无法访问保存根目录：%w", err)
 	}
-	probe := filepath.Join(abs, ".animerss_write_test")
-	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+	probe, err := os.CreateTemp(abs, ".animerss-write-*")
+	if err != nil {
 		return fmt.Errorf("保存根目录不可写：%w", err)
 	}
-	_ = os.Remove(probe)
+	_ = probe.Close()
+	_ = os.Remove(probe.Name())
 	return nil
 }
 
@@ -106,4 +107,33 @@ func (p *Paths) ValidateMovieRoot(root string) error {
 
 func (p *Paths) RequireReady() error {
 	return p.ValidateSaveRoot(p.SaveRoot())
+}
+
+// The downloader may see the same mount at a different absolute path.
+// Paths outside the configured root (e.g. a dedicated movie volume) are unchanged.
+func mapMount(path, from, to string) string {
+	if !filepath.IsAbs(from) || !filepath.IsAbs(to) || !filepath.IsAbs(path) {
+		return path
+	}
+	rel, err := filepath.Rel(from, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+	return filepath.Join(to, rel)
+}
+
+func withinDownload(path, root string) bool {
+	if path == "" || root == "" {
+		return false
+	}
+	src, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(base, src)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

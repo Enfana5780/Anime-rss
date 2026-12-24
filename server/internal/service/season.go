@@ -130,15 +130,20 @@ func (a *App) seasonFromDB(year int, season string) []WeekRow {
 func (a *App) decorateSeason(rows []WeekRow) {
 	subs, _ := a.DB.ListSubscriptions()
 	subByAnime := map[int64]bool{}
+	states := map[int64]string{}
 	for _, s := range subs {
 		if s.AnimeID != nil {
 			subByAnime[*s.AnimeID] = true
+			states[*s.AnimeID] = s.AnimeStatus
 		}
 	}
 	for i := range rows {
 		for j := range rows[i].Anime {
 			an := &rows[i].Anime[j]
 			an.Subscribed = subByAnime[an.ID]
+			if v := states[an.ID]; v != "" {
+				an.Status = v
+			}
 			an.InArchive = an.Status == "archived"
 		}
 	}

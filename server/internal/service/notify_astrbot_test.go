@@ -124,3 +124,29 @@ func TestAstrBotEndpointNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestAstrBotCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/im/bots" || r.Header.Get("X-API-Key") != "abk_test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok","data":{"bot_ids":["aiocqhttp","telegram"]}}`))
+	}))
+	defer srv.Close()
+	a := testNotifyApp()
+	bots, err := a.AstrBotCheck(srv.URL, "abk_test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 2 || bots[0] != "aiocqhttp" || bots[1] != "telegram" {
+		t.Fatalf("bots = %v", bots)
+	}
+}
+
+func TestAstrBotCheckRejectsMaskedKey(t *testing.T) {
+	a := testNotifyApp()
+	if _, err := a.AstrBotCheck("http://127.0.0.1:6185", "abk_****ef", false); err == nil || !strings.Contains(err.Error(), "掩码") {
+		t.Fatalf("err = %v", err)
+	}
+}

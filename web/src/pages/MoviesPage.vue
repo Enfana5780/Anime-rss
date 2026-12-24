@@ -78,10 +78,11 @@ import AnimeDialog from '../components/AnimeDialog.vue'
 
 const router = useRouter()
 const seasons = ['冬', '春', '夏', '秋']
-const now = new Date()
-const currentSeason = ['冬', '春', '夏', '秋'][Math.floor(now.getMonth() / 3)]
-const years = Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i)
-const year = ref(now.getFullYear())
+// Use Beijing's calendar even if the browser is in a different time zone.
+const now = new Date(Date.now() + 8 * 3600_000)
+const currentSeason = ['冬', '春', '夏', '秋'][Math.floor(now.getUTCMonth() / 3)]
+const years = Array.from({ length: 5 }, (_, i) => now.getUTCFullYear() - 2 + i)
+const year = ref(now.getUTCFullYear())
 const season = ref(currentSeason)
 const tab = ref('movie')
 const rows = ref([])
@@ -97,12 +98,15 @@ const items = computed(() => {
   return []
 })
 
+let sequence = 0
 async function load(refresh = false) {
+  const request = ++sequence
+  if (!refresh) rows.value = []
   loading.value = true
   try {
     const d = await api.get(`/season?year=${year.value}&season=${encodeURIComponent(season.value)}${refresh ? '&refresh=1' : ''}`)
-    rows.value = d.rows || []
-  } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
+    if (request === sequence) rows.value = d.rows || []
+  } catch (e) { if (request === sequence) ElMessage.error(e.message) } finally { if (request === sequence) loading.value = false }
 }
 async function loadSP() {
   spLoading.value = true

@@ -3,10 +3,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPNAME="animerss"
+if [ -z "${FNPACK:-}" ] && [ -x "$ROOT/.tools/fnpack" ]; then
+  FNPACK="$ROOT/.tools/fnpack"
+fi
 FNPACK="${FNPACK:-fnpack}"
 
 echo "==> go test"
-(cd "$ROOT/server" && go test ./...)
+(cd "$ROOT/server" && go test ${TEST_OVERLAY:+-overlay="$TEST_OVERLAY"} ./...)
 
 echo "==> build backend (linux/amd64)"
 mkdir -p "$ROOT/package/app/bin" "$ROOT/package/app/www"
@@ -36,5 +39,9 @@ if ! command -v "$FNPACK" >/dev/null 2>&1; then
   exit 1
 fi
 echo "==> fnpack build"
-(cd "$ROOT/package" && "$FNPACK" build)
+if [ "${FNPACK_NOSIGN:-0}" = "1" ]; then
+  (cd "$ROOT/package" && "$FNPACK" build --nosign)
+else
+  (cd "$ROOT/package" && "$FNPACK" build)
+fi
 echo "done: $ROOT/package/${APPNAME}.fpk"

@@ -268,6 +268,9 @@ func (a *App) CreateSubscription(ctx context.Context, req SubscriptionRequest) (
 			}
 		}
 		sch.NextPollAt = util.NowString()
+		if locked, ok := params["t_locked"].(bool); ok {
+			sch.TLocked = locked
+		}
 		_ = a.DB.SaveSchedule(sch)
 	}
 	if enabled {
@@ -288,7 +291,7 @@ func (a *App) UpdateSubscription(ctx context.Context, id int64, req Subscription
 		return nil, err
 	}
 	anime, err := a.resolveRequestAnime(ctx, req)
-	if err != nil && sub.AnimeID != nil {
+	if anime == nil && sub.AnimeID != nil {
 		anime, _ = a.DB.GetAnime(*sub.AnimeID)
 	}
 	if anime != nil {
@@ -329,6 +332,9 @@ func (a *App) UpdateSubscription(ctx context.Context, id int64, req Subscription
 	}
 	if req.DownloaderID != nil {
 		sub.DownloaderID = req.DownloaderID
+		if *req.DownloaderID == 0 {
+			sub.DownloaderID = nil
+		}
 	}
 	if req.Tags != nil {
 		sub.Tags = req.Tags
@@ -337,6 +343,9 @@ func (a *App) UpdateSubscription(ctx context.Context, id int64, req Subscription
 		sub.BackfillPolicy = req.BackfillPolicy
 	}
 	if req.Enabled != nil {
+		if *req.Enabled && sub.AnimeStatus == "archived" {
+			return nil, fmt.Errorf("请先恢复已归档的订阅")
+		}
 		sub.Enabled = *req.Enabled
 	}
 	if req.NotifyEnabled != nil {
@@ -355,37 +364,39 @@ func (a *App) UpdateSubscription(ctx context.Context, id int64, req Subscription
 		}
 		sub.Subgroups = sgs
 	}
+	// DB reads also populate serialized columns. Persist the edited values.
+	sub.ParamsJSON, sub.FiltersJSON, sub.BackupSourceIDsJSON, sub.TagsJSON = "", "", "", ""
 	if err := a.DB.UpdateSubscription(sub); err != nil {
 		return nil, err
 	}
 	sch, _ := a.DB.GetSchedule(id)
 	if sch != nil {
-		oldWeekday, oldT, oldLocked := sch.WeekdayCST, sch.TCST, sch.TLocked
-		if t, ok := sub.Params["t_cst"].(string); ok && t != "" && t != sch.TCST {
+		oldWeekday, oldT := sch.WeekdayCST, sch.TCST
+		if t, ok := req.Params["t_cst"].(string); ok && t != "" && t != sch.TCST {
 			sch.TCST = t
 			sch.TLocked = true
 		}
-		if v, ok := sub.Params["weekday_cst"].(float64); ok {
+		if locked, ok := req.Params["t_locked"].(bool); ok {
+			sch.TLocked = locked
+		}
+		if v, ok := req.Params["weekday_cst"].(float64); ok {
 			sch.WeekdayCST = int(v)
 		} else if sch.WeekdayCST < 0 && anime != nil {
 			if wd := animeWeekdayCST(anime, sch.TCST); wd >= 0 {
 				sch.WeekdayCST = wd
 			}
 		}
+		if req.Params != nil {
+			applyLearnedWindow(sub, sch, parseSamples(sch.LearnedSamples))
+		}
 		if sch.WeekdayCST != oldWeekday || sch.TCST != oldT {
 			// Only a real schedule change should move the next check. Saving
 			// a title or downloader selection must not trigger an immediate
 			// poll or lock the learned T.
 			settings := a.DB.Settings()
-			cfg := scheduler.Config{
-				Weekday: sch.WeekdayCST, T: sch.TCST,
-				HighInterval: time.Duration(settings.HighIntervalMin) * time.Minute,
-				DailyCheck:   settings.DailyCheck, HiatusWeeks: settings.HiatusWeeks,
-			}
+			cfg := scheduleConfig(*sch, settings)
 			res := scheduler.Compute(time.Now().In(util.CST), cfg, *sch)
 			sch.NextPollAt = util.FormatTime(res.NextPollAt)
-		} else {
-			sch.TLocked = oldLocked
 		}
 		_ = a.DB.SaveSchedule(sch)
 	}
@@ -483,6 +494,15 @@ func (a *App) PauseWeek(id int64) error {
 }
 
 func (a *App) SetSubscriptionEnabled(id int64, enabled bool) error {
+	if enabled {
+		sub, err := a.DB.GetSubscription(id)
+		if err != nil {
+			return err
+		}
+		if sub.AnimeStatus == "archived" {
+			return fmt.Errorf("请先恢复已归档的订阅")
+		}
+	}
 	if err := a.DB.SetSubscriptionEnabled(id, enabled); err != nil {
 		return err
 	}
@@ -500,12 +520,7 @@ func (a *App) ArchiveSubscription(id int64) error {
 	if err != nil {
 		return err
 	}
-	_ = a.DB.SetSubscriptionEnabled(id, false)
-	if sub.AnimeID != nil {
-		_ = a.DB.UpdateAnimeStatus(*sub.AnimeID, "archived")
-	}
-	_, _ = a.DB.SQL.Exec(`UPDATE subscriptions SET status_changed_at=? WHERE id=?`, util.NowString(), id)
-	return nil
+	return a.DB.SetArchived(sub, true, util.NowString())
 }
 
 func (a *App) RestoreSubscription(id int64) error {
@@ -513,17 +528,10 @@ func (a *App) RestoreSubscription(id int64) error {
 	if err != nil {
 		return err
 	}
-	_ = a.DB.SetSubscriptionEnabled(id, true)
-	if sub.AnimeID != nil {
-		_ = a.DB.UpdateAnimeStatus(*sub.AnimeID, "airing")
+	if sub.AnimeStatus != "archived" && sub.AnimeStatus != "finished" {
+		return fmt.Errorf("订阅尚未归档")
 	}
-	if sch, err := a.DB.GetSchedule(id); err == nil {
-		sch.State = "DAILY"
-		sch.NextPollAt = util.NowString()
-		sch.PauseUntil = ""
-		_ = a.DB.SaveSchedule(sch)
-	}
-	return nil
+	return a.DB.SetArchived(sub, false, time.Now().In(util.CST).Format(time.RFC3339Nano))
 }
 
 func containsString(list []string, s string) bool {
@@ -566,61 +574,37 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		}
 		return nil, nil
 	}()
-	if anime != nil && anime.Status == "archived" {
+	if sub.AnimeStatus == "archived" || (anime != nil && anime.Status == "archived") {
 		return &CheckResult{Message: "番组已归档，停止检查", State: sub.Schedule.State, LogSkipped: true}, nil
 	}
 	sch := *sub.Schedule
+	if trigger == "scheduled" && (!sub.Enabled || sch.PauseUntil > util.NowString()) {
+		return &CheckResult{Message: "订阅已停用或暂停", LogSkipped: true}, nil
+	}
 	prevState := sch.State
 	prevMissed := sch.MissedWeeks
 	now := time.Now().In(util.CST)
 	settings := a.DB.Settings()
-	cfg := scheduler.Config{
-		Weekday: sch.WeekdayCST, T: sch.TCST,
-		HighInterval: time.Duration(settings.HighIntervalMin) * time.Minute,
-		DailyCheck:   settings.DailyCheck, HiatusWeeks: settings.HiatusWeeks,
-	}
-	// Apply learned T at the beginning of a new weekly window.
-	if !sch.TLocked && len(sch.LearnedSamples) >= 3 {
-		probe := sch
-		probe.MissedWeekKey = "__probe"
-		res := scheduler.Compute(now, cfg, probe)
-		if res.WeekKey != sch.WeekKey {
-			samples := parseSamples(sch.LearnedSamples)
-			if t, ok := scheduler.LearnWindowStart(samples, sch.TCST); ok {
-				sch.TCST = t
-				cfg.T = t
-			}
+	first := sch.LastOKAt == ""
+	if (trigger == "scheduled" || trigger == "created") && anime != nil {
+		if start, e := util.ParseTime(anime.AirStart); e == nil && now.Before(start.AddDate(0, 0, -1)) {
+			sch.NextPollAt = util.FormatTime(start.AddDate(0, 0, -1))
+			return &CheckResult{Message: "尚未开播", LogSkipped: true, NextPollAt: sch.NextPollAt}, a.DB.SaveSchedule(&sch)
 		}
 	}
-	first := sch.LastOKAt == ""
-	items, fetchErr := a.fetchSubscriptionItems(ctx, sub, anime)
+	applyLearnedWindow(sub, &sch, parseSamples(sch.LearnedSamples))
+	sub.Schedule = &sch
+	cfg := scheduleConfig(sch, settings)
+	baseline, err := a.DB.ReadBaseline(sub.ID)
+	if err != nil {
+		return nil, err
+	}
+	existing := a.existingEpisodes(sub, anime)
+	items, fetchErr := a.fetchFeeds(ctx, sub, anime, first || trigger == "manual", existing, baseline)
 	if fetchErr != nil {
 		a.scheduleFailure(&sch, now, fetchErr)
 		go a.notifySubscription(sub, anime, "error", "检查失败："+fetchErr.Error())
 		return &CheckResult{CheckedAt: util.NowString(), Failed: 1, Message: fetchErr.Error(), State: sch.State, NextPollAt: sch.NextPollAt}, fetchErr
-	}
-	if anime == nil || anime.Kind == "" || anime.Kind == "tv" {
-		if t, wd, samples, ok := learnScheduleFromItems(items); ok {
-			if !sch.TLocked {
-				sch.TCST = t
-				cfg.T = t
-			}
-			if _, manual := manualWeekdayValue(sub); !manual && wd >= 0 {
-				sch.WeekdayCST = wd
-				cfg.Weekday = wd
-			}
-			// Replace the stored samples instead of appending: old samples may
-			// have been poisoned by a v2 replacement release (for example a
-			// Tuesday 22:00 v2 shifting a Sunday 00:30 show).
-			fresh := make([]string, 0, len(samples))
-			for _, sample := range samples {
-				fresh = append(fresh, util.FormatTime(sample))
-			}
-			if len(fresh) > 4 {
-				fresh = fresh[len(fresh)-4:]
-			}
-			sch.LearnedSamples = fresh
-		}
 	}
 	result = &CheckResult{CheckedAt: util.NowString(), Fetched: len(items)}
 	// Persist every fetched item so the UI can inspect the source.
@@ -633,7 +617,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		if sub.AnimeID != nil {
 			it.BangumiID = sub.AnimeID
 		}
-		if anime != nil && !itemMatchesAnime(it, anime) {
+		if anime != nil && sub.Mode == "bangumi_subgroup" && !itemMatchesAnime(it, anime) {
 			// bangumi.moe keyword/tag searches can include unrelated shows.
 			continue
 		}
@@ -651,13 +635,12 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 			_ = a.DB.UpdateSubscriptionFilters(sub.ID, sub.Filters)
 		}
 	}
-	allowed := map[string]bool{}
+
 	priorities := map[string]int{}
 	var allowedList []string
 	if len(sub.Subgroups) > 0 {
 		for i, sg := range sub.Subgroups {
 			key := sg.SubgroupKey
-			allowed[key] = true
 			allowedList = append(allowedList, key)
 			priorities[key] = i
 			if sg.Name != "" {
@@ -667,8 +650,8 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	}
 	var passed []model.RSSItem
 	prioByID := map[int64]int{}
-	maxExisting := a.maxExistingEpisode(sub, anime)
-	existing := a.existingEpisodes(sub, anime)
+	existing = a.existingEpisodes(sub, anime)
+	maxExisting := float64(maxLocalEpisode(existing))
 	versions := normalizeEpisodeVersions(a.DB.EpisodeRecordVersions(sub.ID), sub.Filters.EpisodeOffset)
 	for _, raw := range items {
 		if anime != nil && sub.Mode == "bangumi_subgroup" && !itemMatchesAnime(&raw, anime) {
@@ -693,7 +676,28 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		prioByID[it.ID] = filter.SortByPriority(subgroupNames(it), priorities)
 		passed = append(passed, it)
 	}
+	if anime == nil || anime.Kind == "" || anime.Kind == "tv" {
+		if _, _, samples, ok := learnScheduleFromItems(passed); ok {
+			applyLearnedWindow(sub, &sch, samples)
+			cfg = scheduleConfig(sch, settings)
+			sch.LearnedSamples = nil
+			for _, sample := range samples {
+				sch.LearnedSamples = append(sch.LearnedSamples, util.FormatTime(sample))
+			}
+		}
+	}
 	chosen := chooseBest(passed, prioByID)
+	if first && (sub.BackfillPolicy == "none" || sub.BackfillPolicy == "latest") {
+		baseline = initialBaseline(chosen, sub.BackfillPolicy)
+		if sub.BackfillPolicy == "none" {
+			if err := a.DB.SaveBaseline(sub.ID, baseline); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if sub.Filters.LatestOnly && !(first && sub.BackfillPolicy == "all") {
+		chosen = latestOnly(chosen)
+	}
 	sort.SliceStable(chosen, func(i, j int) bool {
 		ae, be := episodeOf(chosen[i]), episodeOf(chosen[j])
 		if ae != be {
@@ -709,7 +713,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		var best *model.RSSItem
 		for i := range chosen {
 			it := chosen[i]
-			if it.IsBatch {
+			if it.IsBatch && !sub.Filters.AllowBatch {
 				continue
 			}
 			if best == nil {
@@ -717,19 +721,22 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 				best = &cp
 				continue
 			}
-			if episodeOf(it) > episodeOf(*best) || (episodeOf(it) == episodeOf(*best) && it.PublishedAtCST > best.PublishedAtCST && sameEpisode(it, *best)) {
+			if episodeOf(it) > episodeOf(*best) || (episodeOf(it) == episodeOf(*best) && it.PublishedAtCST > best.PublishedAtCST) {
 				cp := it
 				best = &cp
 			}
+		}
+		if best != nil && (best.IsBatch || best.Episode == nil) {
+			delete(baseline.Other, best.ID)
+		}
+		if err := a.DB.SaveBaseline(sub.ID, baseline); err != nil {
+			return nil, err
 		}
 		if best != nil && !a.DB.HasDownload(sub.ID, best.InfoHash) && !episodeExists(existing, *best) {
 			selected = append(selected, *best)
 		}
 	case first && sub.BackfillPolicy == "all":
 		for _, it := range chosen {
-			if it.IsBatch {
-				continue
-			}
 			if a.DB.HasDownload(sub.ID, it.InfoHash) || episodeExists(existing, it) {
 				continue
 			}
@@ -737,7 +744,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		}
 	default:
 		for _, it := range chosen {
-			if it.IsBatch {
+			if baseline.Ignores(it) {
 				continue
 			}
 			if it.Episode == nil {
@@ -769,18 +776,15 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		}
 		if err != nil {
 			result.Failed++
-			if isNew {
-				result.NewEpisode = true
-			}
 			a.Log.Warnf("push subscription %d item %d: %v", sub.ID, selected[i].ID, err)
-		} else if rec != nil && rec.Status == "pending" {
+		} else if rec != nil && (rec.Status == "pending" || rec.Status == "duplicate") {
 			result.Skipped = append(result.Skipped, SkippedItem{Title: selected[i].RawTitle, Reason: rec.Reason})
 		} else {
 			result.Pushed++
 			if isNew {
 				result.NewEpisode = true
 			}
-			if selected[i].Version <= 1 && selected[i].PublishedAtCST != "" {
+			if !selected[i].IsBatch && selected[i].Episode != nil && selected[i].Version <= 1 && selected[i].PublishedAtCST != "" {
 				sch.LearnedSamples = appendSample(sch.LearnedSamples, selected[i].PublishedAtCST)
 			}
 			if anime != nil && anime.Status == "hiatus" {
@@ -788,13 +792,28 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 			}
 		}
 	}
+	if result.Failed > 0 {
+		// Keep short retries independent of the "found this week" flag.
+		if !first || sub.BackfillPolicy != "all" {
+			sch.LastOKAt = util.NowString()
+		}
+		sch.LearnedSamplesJSON = ""
+		a.scheduleFailure(&sch, now, fmt.Errorf("%d 个推送任务失败", result.Failed))
+		result.NextPollAt, result.State = sch.NextPollAt, sch.State
+		return result, nil
+	}
 	sch.LastOKAt = util.NowString()
 	sch.ConsecutiveFailures = 0
 	sch.LastError = ""
 	if cfg.Weekday >= 0 {
 		preview := scheduler.Compute(now, cfg, sch)
+		if first && result.Pushed > 0 {
+			existing = a.existingEpisodes(sub, anime)
+		}
 		foundExisting := !preview.WindowStart.IsZero() && latestExistingEpisodePublishedSince(chosen, existing, preview.WindowStart)
-		if result.NewEpisode || foundExisting {
+		// The initial backfill can be weeks old. Only this window's releases
+		// can suppress checks for the coming week.
+		if (result.NewEpisode && !first) || foundExisting {
 			// A new episode this week counts even when it was downloaded
 			// manually before the subscription check ran. Otherwise the
 			// subscription would stay stuck on "missed this week".
@@ -836,10 +855,7 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	}
 	sch.LearnedSamplesJSON = ""
 	_ = a.DB.SaveSchedule(&sch)
-	if anime != nil {
-		a.checkAnimeCompletion(anime.ID)
-	}
-	if anime != nil && sch.MissedWeeks >= settings.HiatusWeeks {
+	if anime != nil && anime.Status != "finished" && sch.MissedWeeks >= settings.HiatusWeeks {
 		_ = a.DB.UpdateAnimeStatus(anime.ID, "hiatus")
 	}
 	if sch.MissedWeeks > prevMissed || (sch.State == "HIATUS" && prevState != "HIATUS") {
@@ -959,45 +975,6 @@ func missingEpisodeNumbers(existing map[int]bool, total int) []int {
 		}
 	}
 	return missing
-}
-
-func (a *App) fetchSubscriptionItems(ctx context.Context, sub *model.Subscription, anime *model.Anime) ([]model.RSSItem, error) {
-	sourceIDs := append([]string{sub.SourceID}, sub.BackupSourceIDs...)
-	var out []model.RSSItem
-	var firstErr error
-	success := false
-	for i, sourceID := range sourceIDs {
-		if sourceID == "" {
-			continue
-		}
-		adapter, err := a.Adapter(sourceID)
-		if err != nil {
-			if i == 0 {
-				firstErr = err
-			}
-			continue
-		}
-		params := a.fetchParamsFor(sub, anime)
-		items, err := adapter.FetchItems(ctx, params)
-		if err != nil {
-			if i == 0 {
-				firstErr = err
-			}
-			if !success && i == len(sourceIDs)-1 && firstErr != nil {
-				return nil, firstErr
-			}
-			continue
-		}
-		success = true
-		for j := range items {
-			items[j].SourceID = sourceID
-		}
-		out = append(out, items...)
-	}
-	if !success && firstErr != nil {
-		return nil, firstErr
-	}
-	return out, nil
 }
 
 func (a *App) fetchParamsFor(sub *model.Subscription, anime *model.Anime) sources.FetchParams {
@@ -1247,7 +1224,7 @@ func (a *App) scheduleFailure(sch *model.Schedule, now time.Time, err error) {
 		backoff = 6 * time.Hour
 	}
 	settings := a.DB.Settings()
-	cfg := scheduler.Config{Weekday: sch.WeekdayCST, T: sch.TCST, HighInterval: time.Duration(settings.HighIntervalMin) * time.Minute, DailyCheck: settings.DailyCheck, HiatusWeeks: settings.HiatusWeeks}
+	cfg := scheduleConfig(*sch, settings)
 	if sch.WeekdayCST >= 0 {
 		probe := *sch
 		probe.MissedWeekKey = "__probe"
@@ -1389,10 +1366,6 @@ func episodeOf(it model.RSSItem) float64 {
 	return *it.Episode
 }
 
-func sameEpisode(a, b model.RSSItem) bool {
-	return a.Episode != nil && b.Episode != nil && *a.Episode == *b.Episode
-}
-
 func uniqueEpisodes(items []model.RSSItem, priorities map[string]int) []model.RSSItem {
 	seen := map[string]bool{}
 	var out []model.RSSItem
@@ -1435,7 +1408,7 @@ func manualWeekdayValue(sub *model.Subscription) (int, bool) {
 		return -1, false
 	}
 	wd := int(v)
-	if wd < 0 || wd > 6 {
+	if wd < -1 || wd > 6 {
 		return -1, false
 	}
 	return wd, true
@@ -1477,34 +1450,75 @@ func learnScheduleFromItems(items []model.RSSItem) (string, int, []time.Time, bo
 		return "", -1, nil, false
 	}
 	sort.Slice(samples, func(i, j int) bool { return samples[i].Before(samples[j]) })
-	if len(samples) > 8 {
-		samples = samples[len(samples)-8:]
-	}
-	t, ok := scheduler.LearnWindowStart(samples, "")
-	if !ok {
-		return "", -1, nil, false
-	}
-	return t, earliestNightWeekday(samples), samples, true
-}
-
-func earliestNightWeekday(samples []time.Time) int {
 	if len(samples) > 4 {
 		samples = samples[len(samples)-4:]
 	}
-	bestMin := 48 * 60
-	weekday := -1
-	for _, s := range samples {
-		s = s.In(util.CST)
-		m := s.Hour()*60 + s.Minute()
-		if m < 12*60 {
-			m += 24 * 60
+	t, wd, ok := scheduler.LearnWindow(samples, "")
+	return t, wd, samples, ok
+}
+
+func scheduleConfig(sch model.Schedule, s model.Settings) scheduler.Config {
+	return scheduler.Config{Weekday: sch.WeekdayCST, T: sch.TCST, HighInterval: time.Duration(s.HighIntervalMin) * time.Minute, DailyCheck: s.DailyCheck, HiatusWeeks: s.HiatusWeeks, AutoReplace: s.AutoReplace}
+}
+
+func applyLearnedWindow(sub *model.Subscription, sch *model.Schedule, samples []time.Time) {
+	locked := ""
+	if sch.TLocked {
+		locked = sch.TCST
+	}
+	t, wd, ok := scheduler.LearnWindow(samples, locked)
+	if !ok {
+		return
+	}
+	if manual, set := manualWeekdayValue(sub); set {
+		// A manually selected weekday is a civil date, not a broadcast night.
+		if manual < 0 {
+			return
 		}
-		if m < bestMin {
-			bestMin = m
-			weekday = int(s.Weekday())
+		wd = manual
+	}
+	sch.TCST, sch.WeekdayCST = t, wd
+}
+
+// Repair the weekday/time pair before polling after an upgrade. A due job
+// must still run immediately, even if the new schedule points into the future.
+func (a *App) repairLearnedWindows(now time.Time) {
+	subs, err := a.DB.ListSubscriptions()
+	if err != nil {
+		return
+	}
+	settings := a.DB.Settings()
+	for i := range subs {
+		sub := &subs[i]
+		sch := sub.Schedule
+		if sch == nil || !sub.Enabled || sub.AnimeStatus == "archived" {
+			continue
+		}
+		day, clock := sch.WeekdayCST, sch.TCST
+		applyLearnedWindow(sub, sch, parseSamples(sch.LearnedSamples))
+		if day == sch.WeekdayCST && clock == sch.TCST {
+			continue
+		}
+		if day != sch.WeekdayCST {
+			sch.WeekKey = ""
+			sch.FoundThisWeek = false
+			sch.MissedWeekKey = ""
+			sch.MissedWeeks = 0
+		}
+		if sch.NextPollAt > util.FormatTime(now) && sch.ConsecutiveFailures == 0 {
+			r := scheduler.Compute(now, scheduleConfig(*sch, settings), *sch)
+			sch.NextPollAt = util.FormatTime(r.NextPollAt)
+			if !now.Before(r.WindowStart) && now.Before(r.WindowEnd) {
+				sch.NextPollAt = util.FormatTime(now)
+			}
+			if sch.PauseUntil > sch.NextPollAt {
+				sch.NextPollAt = sch.PauseUntil
+			}
+		}
+		if err := a.DB.SaveSchedule(sch); err != nil && a.Log != nil {
+			a.Log.Warnf("repair schedule %d: %v", sub.ID, err)
 		}
 	}
-	return weekday
 }
 
 func appendSample(samples []string, published string) []string {
@@ -1536,30 +1550,20 @@ func deterministicJitter(id int64) time.Duration {
 
 func latestOnly(items []model.RSSItem) []model.RSSItem {
 	latest := 0.0
-	date := ""
 	for _, it := range items {
-		if it.Episode != nil && *it.Episode > latest {
-			latest = *it.Episode
-			date = it.PublishedAtCST
+		if !it.IsBatch && episodeOf(it) > latest {
+			latest = episodeOf(it)
 		}
 	}
 	if latest == 0 {
 		return items
 	}
-	var out []model.RSSItem
 	for _, it := range items {
-		if it.Episode != nil && (*it.Episode == latest || (date != "" && it.PublishedAtCST[:minInt(10, len(it.PublishedAtCST))] == date[:minInt(10, len(date))])) {
-			out = append(out, it)
+		if !it.IsBatch && episodeOf(it) == latest {
+			return []model.RSSItem{it}
 		}
 	}
-	return out
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return nil
 }
 
 func (a *App) notifySubscription(sub *model.Subscription, anime *model.Anime, event, text string) {

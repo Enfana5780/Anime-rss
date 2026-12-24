@@ -116,12 +116,11 @@ func (a *App) fillSubgroupItems(an *model.Anime) {
 func (a *App) fetchMikanPage(ctx context.Context, mikanID int64, force bool) (*sources.AnimePage, bool, error) {
 	key := fmt.Sprintf("page:%d", mikanID)
 	if !force {
-		if payload, fetchedAt, _, ttl, ok := a.DB.CacheGet("mikan_page", key); ok {
-			if t, err := util.ParseTime(fetchedAt); err == nil && time.Since(t) < time.Duration(ttl)*time.Second {
-				var page sources.AnimePage
-				if json.Unmarshal([]byte(payload), &page) == nil && page.ItemsLoaded {
-					return &page, false, nil
-				}
+		if payload, _, _, _, ok := a.DB.CacheGet("mikan_page", key); ok {
+
+			var page sources.AnimePage
+			if json.Unmarshal([]byte(payload), &page) == nil && page.ItemsLoaded {
+				return &page, false, nil
 			}
 		}
 	}

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"mime"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +36,7 @@ type NotifyData struct {
 	Error          string
 	Link           string
 	SubscriptionID *int64
+	message        string // Full rendered body, available to custom Webhook templates.
 }
 
 var eventMeta = map[string][2]string{
@@ -57,42 +60,32 @@ func (a *App) Notify(event string, data NotifyData) {
 			return
 		}
 	}
-	data.Event = event
-	if meta, ok := eventMeta[event]; ok {
-		if data.Emoji == "" {
-			data.Emoji = meta[0]
-		}
-		if data.Action == "" {
-			data.Action = meta[1]
-		}
-	}
-	if data.Emoji == "" {
-		data.Emoji = "🔔"
-	}
-	if data.Action == "" {
-		data.Action = event
-	}
+	data = withEvent(event, data)
 	notifications, err := a.DB.ListNotifications()
 	if err != nil {
 		return
 	}
+	style, tpl := a.DB.NotificationPreferences()
+	var defaultText string
 	for i := range notifications {
 		n := notifications[i]
 		if !n.Enabled || !notificationHasEvent(n.Events, event) {
 			continue
 		}
 		cfg := a.decryptNotificationConfig(n.ConfigJSON)
-		tpl := n.Template
-		if strings.TrimSpace(tpl) == "" {
-			tpl = a.DB.GetSetting("notify_template")
+		text := defaultText
+		if strings.TrimSpace(n.Template) != "" {
+			text = renderNotify(n.Template, data)
+		} else if text == "" {
+			text = renderStyled(style, tpl, a.noticePicker.pick(style, event), data)
+			defaultText = text
 		}
-		if strings.TrimSpace(tpl) == "" {
-			tpl = defaultNotifyTemplate
-		}
-		text := renderNotify(tpl, data)
 		subject := fmt.Sprintf("%s %s · %s", data.Emoji, data.Action, data.Title)
 		var lastErr error
 		attempts := n.Retry
+		if attempts > 10 {
+			attempts = 10
+		}
 		if attempts <= 0 {
 			attempts = 3
 		}
@@ -160,19 +153,28 @@ func (a *App) SendNotificationTest(n *model.Notification) error {
 		Downloader: "qBittorrent", Link: "https://example.com/subject/0",
 	}
 	cfg := a.decryptNotificationConfig(n.ConfigJSON)
-	tpl := n.Template
-	if strings.TrimSpace(tpl) == "" {
-		tpl = a.DB.GetSetting("notify_template")
+	style, tpl := a.DB.NotificationPreferences()
+	if strings.TrimSpace(n.Template) != "" {
+		style, tpl = "template", n.Template
 	}
-	if strings.TrimSpace(tpl) == "" {
-		tpl = defaultNotifyTemplate
-	}
-	text := renderNotify(tpl, data)
+	text := renderStyled(style, tpl, a.noticePicker.pick(style, data.Event), data)
 	subject := fmt.Sprintf("%s %s · %s", data.Emoji, data.Action, data.Title)
-	return a.sendNotification(n.Channel, cfg, subject, text, data)
+	err := a.sendNotification(n.Channel, cfg, subject, text, data)
+	entry := &model.NotificationLog{NotificationID: n.ID, Event: "test", Title: subject, Success: err == nil}
+	if err != nil {
+		entry.Error = err.Error()
+	}
+	a.DB.AddNotificationLog(entry)
+	return err
 }
 
+var notifyVariable = regexp.MustCompile(`\$\{([a-zA-Z]+)\}`)
+
 func renderNotify(tpl string, d NotifyData) string {
+	return renderMessage(tpl, d, false)
+}
+
+func renderMessage(tpl string, d NotifyData, escapeJSON bool) string {
 	episode := ""
 	if d.EpisodeSet {
 		episode = strconv.FormatFloat(d.Episode, 'f', -1, 64)
@@ -199,12 +201,19 @@ func renderNotify(tpl string, d NotifyData) string {
 		"episode": episode, "episodeFormat": epFormat,
 		"currentEpisodeNumber": episode, "totalEpisodeNumber": total,
 		"subgroup": d.Subgroup, "text": d.Text, "downloader": d.Downloader,
-		"error": d.Error, "link": d.Link,
+		"error": d.Error, "link": d.Link, "message": d.message,
 	}
-	out := tpl
-	for k, v := range dict {
-		out = strings.ReplaceAll(out, "${"+k+"}", v)
-	}
+	out := notifyVariable.ReplaceAllStringFunc(tpl, func(key string) string {
+		v, found := dict[key[2:len(key)-1]]
+		if !found {
+			return key
+		}
+		if escapeJSON {
+			b, _ := json.Marshal(v)
+			return string(b[1 : len(b)-1])
+		}
+		return v
+	})
 	if !d.EpisodeSet {
 		out = strings.ReplaceAll(out, "第  集", "")
 		out = strings.ReplaceAll(out, "第 集", "")
@@ -213,6 +222,13 @@ func renderNotify(tpl string, d NotifyData) string {
 }
 
 func (a *App) sendNotification(channel string, cfg map[string]any, subject, text string, data NotifyData) error {
+	for _, key := range []string{"token", "password", "sendkey", "device_key", "bot_token", "endpoint"} {
+		value := cfgString(cfg, key)
+		chars := []rune(value)
+		if value == "********" || (len(chars) == 10 && string(chars[4:8]) == "****") {
+			return fmt.Errorf("通知密钥已被掩码覆盖，请重新填写并保存")
+		}
+	}
 	switch channel {
 	case "telegram":
 		return a.sendTelegram(cfg, text)
@@ -259,7 +275,7 @@ func cfgInt(cfg map[string]any, key string, def int) int {
 	return def
 }
 
-func (a *App) notifyRequest(rawURL, method string, headers map[string]string, body []byte, proxy bool, timeout time.Duration) error {
+func (a *App) notifyDo(rawURL, method string, headers map[string]string, body []byte, proxy bool, timeout time.Duration) (*httpclient.Response, error) {
 	mode := "direct"
 	if proxy {
 		mode = "proxy"
@@ -267,9 +283,22 @@ func (a *App) notifyRequest(rawURL, method string, headers map[string]string, bo
 	if timeout <= 0 {
 		timeout = 25 * time.Second
 	}
-	_, err := a.Client.Do(ctxBackground(), rawURL, httpclient.RequestOptions{
-		SourceID: "notify", ProxyMode: mode, Method: method, Headers: headers, Body: body, Timeout: timeout,
+	resp, err := a.Client.Do(ctxBackground(), rawURL, httpclient.RequestOptions{
+		SourceID: "notify", IndependentRetry: true, ProxyMode: mode, Method: method, Headers: headers, Body: body, Timeout: timeout,
 	})
+	// net/http includes the entire URL in transport errors. Some channels put keys in the URL.
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		if requestErr.Timeout() {
+			return resp, fmt.Errorf("通知请求超时")
+		}
+		return resp, fmt.Errorf("通知请求失败，请检查地址、证书和网络连接")
+	}
+	return resp, err
+}
+
+func (a *App) notifyRequest(rawURL, method string, headers map[string]string, body []byte, proxy bool, timeout time.Duration) error {
+	_, err := a.notifyDo(rawURL, method, headers, body, proxy, timeout)
 	return err
 }
 
@@ -277,36 +306,144 @@ func (a *App) notifyRequest(rawURL, method string, headers map[string]string, bo
 // retry budgets and the client applies a timeout.
 func ctxBackground() (ctx context.Context) { return context.Background() }
 
+func checkDelivery(channel string, resp *httpclient.Response, err error) error {
+	if err != nil {
+		return err
+	}
+	var result struct {
+		OK    *bool `json:"ok"`
+		Code  *int  `json:"code"`
+		Errno *int  `json:"errno"`
+	}
+	if resp == nil || json.Unmarshal(resp.Body, &result) != nil {
+		return fmt.Errorf("%s 返回格式异常，无法确认发送结果", channel)
+	}
+	if channel == "Telegram" {
+		if result.OK != nil && *result.OK {
+			return nil
+		}
+	} else {
+		expected := 0
+		if channel == "Bark" {
+			expected = 200
+		}
+		if result.Code == nil {
+			result.Code = result.Errno
+		}
+		if result.Code != nil {
+			if *result.Code == expected {
+				return nil
+			}
+			return fmt.Errorf("%s 拒绝发送，错误码 %d", channel, *result.Code)
+		}
+	}
+	return fmt.Errorf("%s 未确认发送成功", channel)
+}
+
 func (a *App) sendTelegram(cfg map[string]any, text string) error {
 	token := cfgString(cfg, "bot_token")
 	chat := cfgString(cfg, "chat_id")
 	if token == "" || chat == "" {
 		return fmt.Errorf("Telegram 需要 bot_token 与 chat_id")
 	}
-	payload, _ := json.Marshal(map[string]any{"chat_id": chat, "text": text, "disable_web_page_preview": true})
-	return a.notifyRequest("https://api.telegram.org/bot"+url.PathEscape(token)+"/sendMessage", "POST",
-		map[string]string{"Content-Type": "application/json"}, payload, cfgBool(cfg, "proxy"), 25*time.Second)
+	endpoint := "https://api.telegram.org/bot" + url.PathEscape(token) + "/sendMessage"
+	for _, chunk := range splitNotifyText(text, 4096) {
+		payload, _ := json.Marshal(map[string]any{
+			"chat_id": chat, "text": chunk,
+			"link_preview_options": map[string]any{"is_disabled": true},
+		})
+		resp, err := a.notifyDo(endpoint, "POST",
+			map[string]string{"Content-Type": "application/json"}, payload, cfgBool(cfg, "proxy"), 25*time.Second)
+		if err := checkDelivery("Telegram", resp, err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func splitNotifyText(text string, limit int) []string {
+	if limit <= 0 {
+		return []string{text}
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return []string{text}
+	}
+	out := []string{}
+	for len(runes) > limit {
+		cut := limit
+		for i := limit - 1; i > limit/2; i-- {
+			if runes[i] == '\n' {
+				cut = i + 1
+				break
+			}
+		}
+		out = append(out, string(runes[:cut]))
+		runes = runes[cut:]
+	}
+	if len(runes) > 0 {
+		out = append(out, string(runes))
+	}
+	return out
+}
+
+func serverChanEndpoint(channel, endpoint, sendkey, uid string) (string, error) {
+	if endpoint != "" {
+		return endpoint, nil
+	}
+	if sendkey == "" {
+		return "", fmt.Errorf("Server酱需要 sendkey 或完整 API 地址")
+	}
+	serverChan3 := channel == "serverchan3" || isServerChan3Key(sendkey)
+	if serverChan3 {
+		if uid == "" {
+			uid = serverChanUID(sendkey)
+		}
+		if uid == "" {
+			// A Turbo key pasted into the ServerChan3 channel can still use
+			// the Turbo endpoint.
+			if strings.HasPrefix(strings.ToUpper(sendkey), "SCT") && !strings.HasPrefix(strings.ToLower(sendkey), "sctp") {
+				return "https://sctapi.ftqq.com/" + sendkey + ".send", nil
+			}
+			return "", fmt.Errorf("ServerChan3 需要 uid，或使用 sctp 开头的 SendKey")
+		}
+		return fmt.Sprintf("https://%s.push.ft07.com/send/%s.send", uid, sendkey), nil
+	}
+	return "https://sctapi.ftqq.com/" + sendkey + ".send", nil
 }
 
 func (a *App) sendServerChan(channel string, cfg map[string]any, title, text string) error {
-	sendkey := cfgString(cfg, "sendkey")
-	if sendkey == "" {
-		return fmt.Errorf("Server酱需要 sendkey")
+	endpoint, err := serverChanEndpoint(channel, cfgString(cfg, "endpoint"), cfgString(cfg, "sendkey"), cfgString(cfg, "uid"))
+	if err != nil {
+		return err
 	}
-	endpoint := cfgString(cfg, "endpoint")
-	if endpoint == "" {
-		if channel == "serverchan3" {
-			uid := cfgString(cfg, "uid")
-			if uid == "" {
-				return fmt.Errorf("ServerChan3 需要 uid 与 sendkey")
-			}
-			endpoint = fmt.Sprintf("https://%s.push.ft07.com/send/%s.send", uid, sendkey)
-		} else {
-			endpoint = "https://sctapi.ftqq.com/" + sendkey + ".send"
-		}
+	form := url.Values{"title": {truncateNotifyTitle(title, 32)}, "desp": {text}}
+	resp, err := a.notifyDo(endpoint, "POST", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, []byte(form.Encode()), cfgBool(cfg, "proxy"), 25*time.Second)
+	return checkDelivery("Server酱", resp, err)
+}
+
+var serverChan3UIDPattern = regexp.MustCompile(`^sctp(\d+)t`)
+
+func serverChanUID(sendkey string) string {
+	m := serverChan3UIDPattern.FindStringSubmatch(strings.ToLower(strings.TrimSpace(sendkey)))
+	if len(m) == 2 {
+		return m[1]
 	}
-	form := url.Values{"title": {title}, "desp": {text}}
-	return a.notifyRequest(endpoint, "POST", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, []byte(form.Encode()), cfgBool(cfg, "proxy"), 25*time.Second)
+	return ""
+}
+
+func isServerChan3Key(sendkey string) bool {
+	return serverChanUID(sendkey) != ""
+}
+
+func truncateNotifyTitle(title string, limit int) string {
+	title = strings.ReplaceAll(title, "\r", " ")
+	title = strings.ReplaceAll(title, "\n", " ")
+	runes := []rune(strings.TrimSpace(title))
+	if limit > 0 && len(runes) > limit {
+		runes = runes[:limit]
+	}
+	return string(runes)
 }
 
 func (a *App) sendBark(cfg map[string]any, title, text string) error {
@@ -318,7 +455,7 @@ func (a *App) sendBark(cfg map[string]any, title, text string) error {
 	if key == "" {
 		return fmt.Errorf("Bark 需要 device_key")
 	}
-	body := map[string]any{"title": title, "body": text}
+	body := map[string]any{"title": title, "body": text, "device_key": key}
 	if group := cfgString(cfg, "group"); group != "" {
 		body["group"] = group
 	}
@@ -326,7 +463,14 @@ func (a *App) sendBark(cfg map[string]any, title, text string) error {
 		body["sound"] = sound
 	}
 	payload, _ := json.Marshal(body)
-	return a.notifyRequest(server+"/"+url.PathEscape(key), "POST", map[string]string{"Content-Type": "application/json"}, payload, cfgBool(cfg, "proxy"), 25*time.Second)
+	headers := map[string]string{"Content-Type": "application/json"}
+	resp, err := a.notifyDo(server+"/push", "POST", headers, payload, cfgBool(cfg, "proxy"), 25*time.Second)
+	// Older self-hosted Bark servers may not expose /push; fall back to the
+	// per-key POST form that Bark has supported since V1.
+	if resp != nil && (resp.Status == 404 || resp.Status == 405) {
+		resp, err = a.notifyDo(server+"/"+url.PathEscape(key), "POST", headers, payload, cfgBool(cfg, "proxy"), 25*time.Second)
+	}
+	return checkDelivery("Bark", resp, err)
 }
 
 func (a *App) sendWebhook(cfg map[string]any, subject, text string, data NotifyData) error {
@@ -359,7 +503,29 @@ func (a *App) sendWebhook(cfg map[string]any, subject, text string, data NotifyD
 	if bodyTpl == "" {
 		payload, _ = json.Marshal(map[string]any{"event": data.Event, "title": subject, "text": text, "data": data})
 	} else {
-		payload = []byte(renderNotify(bodyTpl, data))
+		isJSON := strings.HasPrefix(bodyTpl, "{") || strings.HasPrefix(bodyTpl, "[")
+		data.message = text
+		payload = []byte(renderMessage(bodyTpl, data, isJSON))
+		if isJSON && !json.Valid(payload) {
+			return fmt.Errorf("Webhook 模板渲染后不是有效的 JSON，请检查变量及引号")
+		}
+	}
+	if method == "GET" {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return fmt.Errorf("Webhook 地址无效")
+		}
+		q := u.Query()
+		if bodyTpl == "" {
+			q.Set("event", data.Event)
+			q.Set("title", subject)
+			q.Set("text", text)
+		} else {
+			q.Set("text", string(payload))
+		}
+		u.RawQuery = q.Encode()
+		rawURL = u.String()
+		payload = nil
 	}
 	return a.notifyRequest(rawURL, method, headers, payload, cfgBool(cfg, "proxy"), 25*time.Second)
 }
@@ -418,17 +584,11 @@ func astrbotDetail(body []byte) string {
 }
 
 func (a *App) astrbotDo(method, rawURL, token string, payload []byte, proxy bool) (*httpclient.Response, error) {
-	mode := "direct"
-	if proxy {
-		mode = "proxy"
-	}
 	headers := map[string]string{"Content-Type": "application/json"}
 	if token != "" {
 		headers["X-API-Key"] = token
 	}
-	resp, err := a.Client.Do(ctxBackground(), rawURL, httpclient.RequestOptions{
-		SourceID: "notify", ProxyMode: mode, Method: method, Headers: headers, Body: payload, Timeout: 25 * time.Second,
-	})
+	resp, err := a.notifyDo(rawURL, method, headers, payload, proxy, 25*time.Second)
 	if resp == nil {
 		if err != nil {
 			return nil, fmt.Errorf("AstrBot 连接失败: %w", err)
@@ -473,6 +633,9 @@ func (a *App) sendAstrBot(cfg map[string]any, subject, text string, data NotifyD
 	if token == "" {
 		return fmt.Errorf("AstrBot 需要 API Key，请在 AstrBot 设置 → OpenAPI 创建")
 	}
+	if strings.Contains(token, "****") {
+		return fmt.Errorf("保存的 AstrBot API Key 是掩码，请重新填写 API Key")
+	}
 	payload, _ := json.Marshal(map[string]string{"umo": umo, "message": text})
 	rawURL := cfgString(cfg, "url")
 	proxy := cfgBool(cfg, "proxy")
@@ -487,6 +650,9 @@ func (a *App) sendAstrBot(cfg map[string]any, subject, text string, data NotifyD
 func (a *App) AstrBotUMOs(rawURL, token string, proxy bool) ([]AstrBotUMO, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("AstrBot 需要 API Key，请在 AstrBot 设置 → OpenAPI 创建")
+	}
+	if strings.Contains(token, "****") {
+		return nil, fmt.Errorf("保存的 AstrBot API Key 是掩码，请重新填写 API Key")
 	}
 	resp, err := a.astrbotDo("GET", astrbotEndpoint(rawURL, "/api/v1/sessions/active-umos"), token, nil, proxy)
 	if errors.Is(err, errAstrBotEndpointNotFound) {
@@ -536,6 +702,55 @@ func (a *App) AstrBotUMOs(rawURL, token string, proxy bool) ([]AstrBotUMO, error
 	return out, nil
 }
 
+func (a *App) AstrBotCheck(rawURL, token string, proxy bool) ([]string, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("AstrBot 需要 API Key，请在 AstrBot 设置 → OpenAPI 创建")
+	}
+	if strings.Contains(token, "****") {
+		return nil, fmt.Errorf("保存的 AstrBot API Key 是掩码，请重新填写 API Key")
+	}
+	resp, err := a.astrbotDo("GET", astrbotEndpoint(rawURL, "/api/v1/im/bots"), token, nil, proxy)
+	if errors.Is(err, errAstrBotEndpointNotFound) {
+		return nil, fmt.Errorf("当前 AstrBot 版本不支持验证接口")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Data struct {
+			BotIDs []string `json:"bot_ids"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &env); err != nil {
+		return nil, fmt.Errorf("解析 AstrBot 机器人列表失败: %w", err)
+	}
+	return env.Data.BotIDs, nil
+}
+
+func parseMailFrom(raw string) (*mail.Address, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("发件人为空")
+	}
+	return mail.ParseAddress(raw)
+}
+
+func parseMailRecipients(raw string) ([]*mail.Address, error) {
+	raw = strings.ReplaceAll(raw, "，", ",")
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("收件人为空")
+	}
+	addrs, err := mail.ParseAddressList(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("收件人为空")
+	}
+	return addrs, nil
+}
+
 func sendEmail(cfg map[string]any, subject, body string) error {
 	host := cfgString(cfg, "host")
 	port := cfgInt(cfg, "port", 587)
@@ -548,6 +763,14 @@ func sendEmail(cfg map[string]any, subject, body string) error {
 	toRaw := cfgString(cfg, "to")
 	if host == "" || from == "" || toRaw == "" {
 		return fmt.Errorf("邮件需要 host、from、to")
+	}
+	fromAddr, err := parseMailFrom(from)
+	if err != nil {
+		return fmt.Errorf("发件人地址无效: %w", err)
+	}
+	toAddrs, err := parseMailRecipients(toRaw)
+	if err != nil {
+		return fmt.Errorf("收件人地址无效: %w", err)
 	}
 	mode := cfgString(cfg, "tls")
 	if mode == "" {
@@ -565,6 +788,9 @@ func sendEmail(cfg map[string]any, subject, body string) error {
 		return err
 	}
 	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
 	if mode == "ssl" || mode == "tls" {
 		tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: cfgBool(cfg, "insecure")})
 		if err := tc.Handshake(); err != nil {
@@ -587,21 +813,23 @@ func sendEmail(cfg map[string]any, subject, body string) error {
 			return err
 		}
 	}
+	toHeader := make([]string, 0, len(toAddrs))
+	for _, addr := range toAddrs {
+		toHeader = append(toHeader, addr.String())
+	}
 	msg := &bytes.Buffer{}
-	msg.WriteString("From: " + from + "\r\n")
-	msg.WriteString("To: " + toRaw + "\r\n")
-	msg.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", subject) + "\r\n")
-	msg.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n")
+	msg.WriteString("From: " + fromAddr.String() + "\r\n")
+	msg.WriteString("To: " + strings.Join(toHeader, ", ") + "\r\n")
+	msg.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
+	msg.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", strings.Join(strings.Fields(subject), " ")) + "\r\n")
+	msg.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
 	msg.WriteString(body)
-	if err := client.Mail(from); err != nil {
+	if err := client.Mail(fromAddr.Address); err != nil {
 		return err
 	}
-	for _, addr := range strings.Split(toRaw, ",") {
-		addr = strings.TrimSpace(addr)
-		if addr != "" {
-			if err := client.Rcpt(addr); err != nil {
-				return err
-			}
+	for _, addr := range toAddrs {
+		if err := client.Rcpt(addr.Address); err != nil {
+			return err
 		}
 	}
 	w, err := client.Data()

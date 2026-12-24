@@ -32,3 +32,6 @@ package/*.fpk
 *.db-wal
 *.key
 *.bak
+
+# Local fnOS packaging tools
+.tools/

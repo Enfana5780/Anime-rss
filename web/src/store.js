@@ -1,6 +1,8 @@
 import { reactive } from 'vue'
 import { api } from './api'
 
+let refreshInFlight
+
 export const store = reactive({
   loaded: false,
   status: {},
@@ -10,7 +12,11 @@ export const store = reactive({
   downloaders: [],
   templates: [],
   season: null,
-  async refreshGlobal() {
+  refreshGlobal() {
+    if (!refreshInFlight) refreshInFlight = this.loadGlobal().finally(() => { refreshInFlight = null })
+    return refreshInFlight
+  },
+  async loadGlobal() {
     const [status, settingsRes, downloaders, templates] = await Promise.allSettled([
       api.get('/status'),
       api.get('/settings'),
@@ -25,6 +31,6 @@ export const store = reactive({
     }
     if (downloaders.status === 'fulfilled') this.downloaders = downloaders.value || []
     if (templates.status === 'fulfilled') this.templates = templates.value || []
-    this.loaded = true
+    this.loaded = [status, settingsRes, downloaders, templates].every((r) => r.status === 'fulfilled')
   },
 })

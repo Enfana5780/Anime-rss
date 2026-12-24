@@ -314,7 +314,7 @@ func (a *App) SearchMikan(ctx context.Context, keyword string) (*MikanSearchResp
 	}
 	key := "home:" + keyword
 	a.searchMu.Lock()
-	if c, ok := a.searchCache[key]; ok && time.Since(c.At) < 5*time.Minute {
+	if c, ok := a.searchCache[key]; ok && time.Since(c.At) < 15*time.Minute {
 		items := append([]model.RSSItem(nil), c.Items...)
 		a.searchMu.Unlock()
 		return groupMikanItems(items, true), nil

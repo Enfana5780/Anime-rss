@@ -40,7 +40,8 @@
             </el-select>
             <el-button size="small" :loading="refreshing" @click="refreshMeta">刷新元数据</el-button>
           </div>
-          <div v-if="subgroups.length" class="subgroup-grid">
+          <div v-if="source !== 'mikan'" class="small muted">显示当前来源的全部资源</div>
+          <div v-else-if="subgroups.length" class="subgroup-grid">
             <div
               v-for="sg in subgroups"
               :key="sg.subgroup_key"
@@ -170,36 +171,52 @@ const filteredItems = computed(() => items.value.filter((it) => {
   return true
 }))
 
+let detailSequence = 0
+let itemsSequence = 0
 let metaTimer = 0
 let metaPollAttempts = 0
 
 async function load() {
   if (!props.animeId) return
+  const seq = ++detailSequence
+  itemsSequence++
+  anime.value = null
+  selected.value = []
+  items.value = []
+  refreshing.value = false
   loading.value = true
   loaded.value = false
   coverFailed.value = false
   cancelMetaPoll()
   try {
-    anime.value = await api.get(`/anime/${props.animeId}`)
-    applyDetail(anime.value)
+    const result = await api.get(`/anime/${props.animeId}`)
+    if (seq !== detailSequence) return
+    applyDetail(result)
     scheduleMetaPoll()
   } catch (e) {
-    ElMessage.error(e.message)
+    if (seq === detailSequence) ElMessage.error(e.message)
   } finally {
-    loading.value = false
-    loaded.value = true
+    if (seq === detailSequence) {
+      loading.value = false
+      loaded.value = true
+    }
   }
 }
 
-function applyDetail(data) {
+function applyDetail(data, keepSelection = false) {
+  const previousSource = source.value
+  const previousGroup = subgroup.value
   anime.value = data
   subgroups.value = (data.subgroups || []).filter((s) => s.source === 'mikan')
   sources.value = []
   if (data.mikan_bangumi_id) sources.value.push({ id: 'mikan', name: 'Mikan' })
   if (data.moe_tag_id) sources.value.push({ id: 'bangumi_moe', name: 'bangumi.moe' })
   if (!sources.value.length) sources.value.push({ id: 'mikan', name: 'Mikan' })
-  source.value = sources.value[0].id
-  subgroup.value = props.initialSubgroup || subgroups.value[0]?.subgroup_key || ''
+  source.value = keepSelection && sources.value.some(s => s.id === previousSource) ? previousSource : sources.value[0].id
+  const preferred = keepSelection ? previousGroup : props.initialSubgroup
+  subgroup.value = source.value === 'mikan'
+    ? subgroups.value.find(s => s.subgroup_key === preferred)?.subgroup_key || subgroups.value[0]?.subgroup_key || ''
+    : ''
   loadItems()
 }
 
@@ -210,33 +227,34 @@ function cancelMetaPoll() {
 
 function scheduleMetaPoll() {
   if (!anime.value?.metadata_pending || metaPollAttempts >= 4) return
+  const seq = detailSequence
   metaTimer = window.setTimeout(async () => {
+    if (seq !== detailSequence) return
     metaPollAttempts++
     try {
       const fresh = await api.get(`/anime/${anime.value.id}`)
-      const currentSubgroup = subgroup.value
-      applyDetail(fresh)
-      if (currentSubgroup) {
-        const found = subgroups.value.find((s) => s.subgroup_key === currentSubgroup)
-        if (found) { subgroup.value = currentSubgroup; loadItems() }
-      }
+      if (seq !== detailSequence) return
+      applyDetail(fresh, true)
       scheduleMetaPoll()
     } catch { /* background metadata is best-effort */ }
   }, 2500)
 }
 
 function loadItems() {
+  const seq = ++itemsSequence
+  selected.value = []
+  items.value = []
   if (!anime.value) return
   if (source.value === 'mikan') {
     const sg = subgroups.value.find((s) => s.subgroup_key === subgroup.value)
     items.value = sg?.items || []
     return
   }
-  if (!subgroup.value) { items.value = []; return }
   const q = new URLSearchParams({ source: source.value, subgroup: subgroup.value })
   api.get(`/anime/${anime.value.id}/items?${q}`).then((res) => {
-    items.value = res.items || []
+    if (seq === itemsSequence) items.value = res.items || []
   }).catch((e) => {
+    if (seq !== itemsSequence) return
     ElMessage.error(e.message)
     items.value = []
   })
@@ -251,17 +269,20 @@ function onSourceChange() {
   loadItems()
 }
 async function refreshMeta() {
+  if (!anime.value || refreshing.value) return
+  const seq = ++detailSequence
   refreshing.value = true
   cancelMetaPoll()
   try {
-    anime.value = await api.post(`/anime/${anime.value.id}/refresh`, {})
-    applyDetail(anime.value)
+    const result = await api.post(`/anime/${anime.value.id}/refresh`, {})
+    if (seq !== detailSequence) return
+    applyDetail(result, true)
     ElMessage.success('番组详情已刷新')
     scheduleMetaPoll()
-  } catch (e) { ElMessage.error(e.message) } finally { refreshing.value = false }
+  } catch (e) { if (seq === detailSequence) ElMessage.error(e.message) } finally { if (seq === detailSequence) refreshing.value = false }
 }
 async function pushItems(list) {
-  if (!list.length) return
+  if (!list.length || pushingId.value) return
   pushingId.value = 1
   try {
     const res = await api.post('/push', { item_ids: list.map((x) => x.id) })
@@ -288,6 +309,12 @@ function onSubscribed() {
   ElMessage.success('订阅已创建，正在执行首次检查')
   load()
 }
-watch(() => [props.modelValue, props.animeId], ([v]) => { if (v) load(); else cancelMetaPoll() })
-onBeforeUnmount(cancelMetaPoll)
+function closeDetail() {
+  detailSequence++
+  itemsSequence++
+  subscribeVisible.value = false
+  cancelMetaPoll()
+}
+watch(() => [props.modelValue, props.animeId], ([v]) => { if (v) load(); else closeDetail() })
+onBeforeUnmount(closeDetail)
 </script>

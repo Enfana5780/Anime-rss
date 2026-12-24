@@ -132,9 +132,9 @@ func (db *DB) UpdateAnime(a *model.Anime) error {
 	if kind == "" {
 		kind = "tv"
 	}
-	_, err := db.SQL.Exec(`UPDATE anime SET bgm_subject_id=?, mikan_bangumi_id=?, moe_tag_id=?, title=?, title_cn=?, title_jp=?, aliases_json=?, season_label=?, weekday_jst=?, air_start=?, end_date=?, total_episodes=?, status=?, cover_file=?, cover_url=?, summary=?, official_site=?, metadata_fetched_at=?, last_mikan_update=?, updated_at=?, kind=? WHERE id=?`,
+	_, err := db.SQL.Exec(`UPDATE anime SET bgm_subject_id=?, mikan_bangumi_id=?, moe_tag_id=?, title=?, title_cn=?, title_jp=?, aliases_json=?, season_label=?, weekday_jst=?, air_start=?, end_date=?, total_episodes=?, cover_file=?, cover_url=?, summary=?, official_site=?, metadata_fetched_at=?, last_mikan_update=?, updated_at=?, kind=? WHERE id=?`,
 		nullInt(a.BGMSubjectID), nullInt(a.MikanBangumiID), nullIfEmpty(a.MoeTagID), a.Title, a.TitleCN, a.TitleJP, string(b),
-		a.SeasonLabel, a.WeekdayJST, a.AirStart, a.EndDate, a.TotalEpisodes, a.Status, a.CoverFile, a.CoverURL, a.Summary,
+		a.SeasonLabel, a.WeekdayJST, a.AirStart, a.EndDate, a.TotalEpisodes, a.CoverFile, a.CoverURL, a.Summary,
 		a.OfficialSite, a.MetadataFetchedAt, a.LastMikanUpdate, a.UpdatedAt, kind, a.ID)
 	return err
 }

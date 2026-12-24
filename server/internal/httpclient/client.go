@@ -18,13 +18,13 @@ import (
 	"github.com/Enfana5780/anime-rss/internal/util"
 )
 
-const DefaultUserAgent = "AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)"
+const DefaultUserAgent = "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)"
 
 type Client struct {
 	mu             sync.Mutex
 	lastRequest    map[string]time.Time
 	backoff        map[string]*backoffState
-	direct         *http.Transport
+	direct         http.RoundTripper
 	proxied        *http.Transport
 	proxyURL       string
 	interval       time.Duration
@@ -47,15 +47,22 @@ type Response struct {
 }
 
 type RequestOptions struct {
-	SourceID  string
-	ProxyMode string // direct or proxy
-	Timeout   time.Duration
-	Headers   map[string]string
-	Method    string
-	Body      []byte
+	SourceID string
+	// Notification delivery has its own retry policy, independent of feeds.
+	IndependentRetry bool
+	ProxyMode        string // direct or proxy
+	Timeout          time.Duration
+	Headers          map[string]string
+	Method           string
+	Body             []byte
 }
 
 func New(log *util.Logger) *Client {
+	return NewWithTransport(log, &http.Transport{MaxIdleConns: 32, IdleConnTimeout: 90 * time.Second})
+}
+
+// NewWithTransport allows offline integration tests to supply a direct transport.
+func NewWithTransport(log *util.Logger, transport http.RoundTripper) *Client {
 	c := &Client{
 		lastRequest:    map[string]time.Time{},
 		backoff:        map[string]*backoffState{},
@@ -64,7 +71,7 @@ func New(log *util.Logger) *Client {
 		defaultTimeout: 15 * time.Second,
 		log:            log,
 	}
-	c.direct = &http.Transport{MaxIdleConns: 32, IdleConnTimeout: 90 * time.Second}
+	c.direct = transport
 	c.proxied = newProxyTransport(nil)
 	return c
 }
@@ -152,7 +159,7 @@ func (c *Client) Do(ctx context.Context, rawURL string, opt RequestOptions) (*Re
 	}
 
 	c.mu.Lock()
-	if bs := c.backoff[backoffKey]; bs != nil && time.Now().Before(bs.nextAllowed) {
+	if bs := c.backoff[backoffKey]; !opt.IndependentRetry && bs != nil && time.Now().Before(bs.nextAllowed) {
 		wait := time.Until(bs.nextAllowed).Round(time.Second)
 		c.mu.Unlock()
 		return nil, fmt.Errorf("源站退避中，%s 后重试", wait)
@@ -211,17 +218,20 @@ func (c *Client) Do(ctx context.Context, rawURL string, opt RequestOptions) (*Re
 		return nil, err
 	}
 	client := &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if opt.IndependentRetry && len(via) > 0 && (req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host)) {
+			return fmt.Errorf("通知地址跨站重定向，请使用最终地址")
+		}
 		if len(via) >= 5 {
 			return fmt.Errorf("重定向次数过多")
 		}
 		return nil
 	}}
 	resp, err := client.Do(req)
-	if err != nil && isProtocolError(err) {
+	if err != nil && !opt.IndependentRetry && isProtocolError(err) {
 		// A broken keep-alive/proxy connection can surface as HTTP/2 bytes on
 		// an HTTP/1.x transport. Drop idle connections and retry once on a new
 		// connection before surfacing the error.
-		transport.CloseIdleConnections()
+		client.CloseIdleConnections()
 		req2, reqErr := newRequest()
 		if reqErr == nil {
 			req2.Close = true
@@ -240,10 +250,14 @@ func (c *Client) Do(ctx context.Context, rawURL string, opt RequestOptions) (*Re
 		return nil, fmt.Errorf("响应超过大小限制")
 	}
 	if resp.StatusCode == 429 || resp.StatusCode == 503 || resp.StatusCode >= 500 {
-		c.noteFailure(backoffKey, resp.Header.Get("Retry-After"))
+		if !opt.IndependentRetry {
+			c.noteFailure(backoffKey, resp.Header.Get("Retry-After"))
+		}
 		return &Response{Body: body, Status: resp.StatusCode, Header: resp.Header, URL: rawURL}, fmt.Errorf("源站返回 %d", resp.StatusCode)
 	}
-	c.noteSuccess(backoffKey)
+	if !opt.IndependentRetry {
+		c.noteSuccess(backoffKey)
+	}
 	if resp.StatusCode >= 400 {
 		return &Response{Body: body, Status: resp.StatusCode, Header: resp.Header, URL: rawURL}, fmt.Errorf("源站返回 %d", resp.StatusCode)
 	}

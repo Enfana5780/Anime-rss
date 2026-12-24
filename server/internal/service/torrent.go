@@ -18,6 +18,28 @@ func (a *App) InspectTorrent(data []byte) (*torrent.Info, error) {
 	return torrent.Inspect(data)
 }
 
+func collectionSelection(info *torrent.Info, files []int) ([]int, int64, error) {
+	if len(files) == 0 {
+		return nil, 0, fmt.Errorf("请至少选择一个文件")
+	}
+	selected := make(map[int]bool, len(files))
+	var size int64
+	for _, idx := range files {
+		if idx < 0 || idx >= len(info.Files) || selected[idx] {
+			return nil, 0, fmt.Errorf("无效或重复的文件序号 %d", idx)
+		}
+		selected[idx] = true
+		size += info.Files[idx].Length
+	}
+	var excluded []int
+	for i := range info.Files {
+		if !selected[i] {
+			excluded = append(excluded, i)
+		}
+	}
+	return excluded, size, nil
+}
+
 func (a *App) PushCollection(ctx context.Context, data []byte, title string, animeID int64, downloaderID *int64, files []int) (*model.DownloadRecord, error) {
 	settings := a.DB.Settings()
 	if err := a.Paths.ValidateSaveRoot(settings.SaveRoot); err != nil {
@@ -26,6 +48,14 @@ func (a *App) PushCollection(ctx context.Context, data []byte, title string, ani
 	info, err := torrent.Inspect(data)
 	if err != nil {
 		return nil, fmt.Errorf("种子解析失败: %w", err)
+	}
+	excluded, size, err := collectionSelection(info, files)
+	if err != nil {
+		return nil, err
+	}
+	count := len(files)
+	if len(excluded) == 0 {
+		files = nil
 	}
 	if title == "" {
 		title = info.Name
@@ -63,7 +93,7 @@ func (a *App) PushCollection(ctx context.Context, data []byte, title string, ani
 	} else {
 		dl, err = a.DB.DefaultDownloader()
 	}
-	if err != nil || dl == nil {
+	if err != nil || dl == nil || !dl.Enabled {
 		return nil, fmt.Errorf("未配置可用的下载器")
 	}
 	password, _ := a.Cipher.Decrypt(dl.PasswordEnc)
@@ -74,12 +104,17 @@ func (a *App) PushCollection(ctx context.Context, data []byte, title string, ani
 	if _, err := adapter.Test(ctx); err != nil {
 		return nil, fmt.Errorf("下载器连接失败：%w", err)
 	}
+	if exists, err := adapter.Exists(ctx, info.InfoHash); err != nil {
+		return nil, fmt.Errorf("查询已有任务失败：%w", err)
+	} else if exists {
+		return nil, fmt.Errorf("下载器中已存在此合集，请在下载器中调整文件选择")
+	}
 	if err := a.rateLimiter().Wait(ctx); err != nil {
 		return nil, err
 	}
 	remote, err := adapter.AddTorrent(ctx, data, downloader.AddOptions{
-		InfoHash: info.InfoHash, SavePath: savePath, Category: "AnimeRSS",
-		Tags: []string{"AnimeRSS", "合集"}, FirstPriority: dl.FirstPriority, FilesWanted: files,
+		InfoHash: info.InfoHash, SavePath: mapMount(savePath, settings.SaveRoot, dl.SaveRoot), Category: "AnimeRSS",
+		Tags: []string{"AnimeRSS", "合集"}, FirstPriority: dl.FirstPriority, FilesWanted: files, FilesUnwanted: excluded,
 	})
 	if err != nil {
 		return nil, err
@@ -99,6 +134,6 @@ func (a *App) PushCollection(ctx context.Context, data []byte, title string, ani
 	}
 	rec.ID = id
 	rec.AnimeTitle = title
-	go a.Notify("download_started", NotifyData{Title: title, Text: fmt.Sprintf("合集导入：%d 个文件，%.1f GB", len(info.Files), float64(info.Total)/1024/1024/1024), Downloader: dl.Name})
+	go a.Notify("download_started", NotifyData{Title: title, Text: fmt.Sprintf("合集导入：%d 个文件，%.1f GB", count, float64(size)/1024/1024/1024), Downloader: dl.Name})
 	return rec, nil
 }

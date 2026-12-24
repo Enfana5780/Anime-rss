@@ -18,8 +18,8 @@
     <div class="stat-grid">
       <div class="stat-card"><div class="label">订阅总数</div><div class="value">{{ list.length }}</div></div>
       <div class="stat-card"><div class="label">连载中</div><div class="value">{{ list.filter(s => (s.anime_status || 'airing') === 'airing').length }}</div></div>
-      <div class="stat-card"><div class="label">本周已更新</div><div class="value">{{ list.filter(s => s.schedule?.found_this_week).length }}</div></div>
-      <div class="stat-card"><div class="label">疑似停更</div><div class="value">{{ list.filter(s => s.schedule?.state === 'HIATUS').length }}</div></div>
+      <div class="stat-card"><div class="label">本周已更新</div><div class="value">{{ list.filter(s => s.enabled && s.anime_status !== 'archived' && s.schedule?.found_this_week).length }}</div></div>
+      <div class="stat-card"><div class="label">疑似停更</div><div class="value">{{ list.filter(s => s.enabled && s.anime_status !== 'archived' && s.schedule?.state === 'HIATUS').length }}</div></div>
     </div>
 
     <div class="panel panel-pad">
@@ -34,7 +34,7 @@
         <el-table-column label="状态" width="86">
           <template #default="{ row }">
             <el-tag :type="statusType(row.anime_status)" size="small" effect="plain">{{ statusText[row.anime_status] || row.anime_status || '连载中' }}</el-tag>
-            <div class="small muted" style="margin-top:4px">{{ scheduleText[row.schedule?.state] || '—' }}</div>
+            <div v-if="row.enabled && row.anime_status !== 'archived'" class="small muted" style="margin-top:4px">{{ scheduleText[row.schedule?.state] || '—' }}</div>
           </template>
         </el-table-column>
         <el-table-column label="进度 / 缺失" width="132">
@@ -52,27 +52,29 @@
             <span v-else class="small muted">无缺集</span>
           </template>
         </el-table-column>
-        <el-table-column label="下次检查" width="150">
-          <template #default="{ row }"><span class="small nowrap">{{ formatTime(row.schedule?.next_poll_at) }}</span></template>
+        <el-table-column label="下次检查（北京）" width="164">
+          <template #default="{ row }"><span class="small nowrap">{{ row.enabled && row.anime_status !== 'archived' ? formatTime(row.schedule?.next_poll_at) : '—' }}</span>
+            <div v-if="row.enabled && row.schedule?.weekday_cst >= 0" class="small muted">预计{{ weekdays[row.schedule.weekday_cst] }} {{ row.schedule.t_cst }}</div>
+          </template>
         </el-table-column>
         <el-table-column label="启用" width="64" align="center">
           <template #default="{ row }">
-            <el-switch :model-value="row.enabled" @change="(v) => toggle(row, v)" />
+            <el-switch :disabled="row.anime_status === 'archived'" :model-value="row.enabled" @change="(v) => toggle(row, v)" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
             <div class="sub-actions">
-              <el-button size="small" link type="primary" @click="check(row, $event)">检查</el-button>
+              <el-button v-if="row.anime_status === 'archived'" size="small" link type="primary" @click="more('restore', row)">恢复</el-button>
+              <el-button v-else size="small" link type="primary" @click="check(row, $event)">检查</el-button>
               <el-dropdown trigger="click" @command="(cmd) => more(cmd, row)">
                 <el-button size="small" link class="more-btn">更多<el-icon><ArrowDown /></el-icon></el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item command="fill">补齐</el-dropdown-item>
                     <el-dropdown-item command="edit">编辑</el-dropdown-item>
-                    <el-dropdown-item command="pause">暂停本周调度</el-dropdown-item>
-                    <el-dropdown-item v-if="row.anime_status === 'archived'" command="restore">恢复订阅</el-dropdown-item>
-                    <el-dropdown-item v-else command="archive">归档</el-dropdown-item>
+                    <el-dropdown-item v-if="row.anime_status !== 'archived'" command="pause">暂停本周调度</el-dropdown-item>
+                    <el-dropdown-item v-if="row.anime_status !== 'archived'" command="archive">归档</el-dropdown-item>
                     <el-dropdown-item command="delete" divided>删除订阅</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
@@ -88,7 +90,7 @@
 
     <el-dialog v-model="fillVisible" title="补齐预览" width="820px">
       <div class="row-gap" style="margin-bottom:12px">
-        <el-radio-group v-model="fillMode" @change="previewFill">
+        <el-radio-group :disabled="fillLoading" v-model="fillMode" @change="previewFill">
           <el-radio-button label="latest">最新</el-radio-button>
           <el-radio-button label="missing">缺失</el-radio-button>
           <el-radio-button label="all">全部可用</el-radio-button>
@@ -98,7 +100,10 @@
         <el-button size="small" :loading="fillLoading" @click="previewFill">刷新预览</el-button>
       </div>
       <el-table :data="fill?.entries || []" size="small" height="380" v-loading="fillLoading">
-        <el-table-column label="标题" min-width="360">
+        <el-table-column label="选择" width="60">
+          <template #default="{ row }"><el-checkbox v-if="row.action === 'download'" v-model="row.selected" :disabled="fillLoading" aria-label="补齐此项" /></template>
+        </el-table-column>
+        <el-table-column label="标题" min-width="320">
           <template #default="{ row }"><div style="font-size:12px">{{ row.item.raw_title }}</div></template>
         </el-table-column>
         <el-table-column label="集数" width="60">
@@ -114,7 +119,7 @@
       </el-table>
       <template #footer>
         <el-button @click="fillVisible = false">取消</el-button>
-        <el-button type="primary" :loading="fillLoading" @click="executeFill">执行补齐</el-button>
+        <el-button type="primary" :disabled="!fillIDs.length" :loading="fillLoading" @click="executeFill">补齐选中 {{ fillIDs.length }} 项</el-button>
       </template>
     </el-dialog>
 
@@ -151,7 +156,7 @@
         <el-table-column label="耗时" width="80">
           <template #default="{ row }"><span class="small">{{ row.duration_ms }} ms</span></template>
         </el-table-column>
-        <el-table-column label="下次检查" width="150">
+        <el-table-column label="下次检查（北京）" width="164">
           <template #default="{ row }"><span class="small nowrap">{{ formatTime(row.next_poll_at) }}</span></template>
         </el-table-column>
         <el-table-column label="信息" min-width="180" show-overflow-tooltip>
@@ -166,8 +171,8 @@
     <el-dialog v-model="editVisible" title="编辑订阅" width="680px">
       <el-form v-if="editing" label-width="96px">
         <el-form-item label="名称"><el-input v-model="editForm.title" /></el-form-item>
-        <el-form-item label="启用"><el-switch v-model="editForm.enabled" /></el-form-item>
-        <el-form-item label="通知"><el-switch v-model="editForm.notify_enabled" /></el-form-item>
+        <el-form-item label="启用"><el-switch :disabled="editing.anime_status === 'archived'" v-model="editForm.enabled" /></el-form-item>
+        <el-form-item label="通知"><el-switch v-model="editForm.notify_enabled" /><span class="small muted" style="margin-left:8px">关闭后同时跳过重命名、媒体库刷新和任务清理</span></el-form-item>
         <el-form-item label="保存模板">
           <el-select v-model="editForm.save_template" allow-create filterable style="width:100%">
             <el-option v-for="t in store.templates" :key="t.template" :label="`${t.name} · ${t.template}`" :value="t.template" />
@@ -179,11 +184,12 @@
           </el-select>
         </el-form-item>
         <el-form-item label="预计上传 T">
-          <el-input v-model="editForm.t_cst" placeholder="22:00" style="width:120px" />
-          <span class="small muted" style="margin-left:8px">手动修改后锁定 T 学习，立即重算窗口</span>
+          <el-input v-model="editForm.t_cst" @input="editForm.t_locked = true" placeholder="22:00" style="width:120px" />
+          <el-checkbox v-model="editForm.t_locked" style="margin-left:10px">锁定时刻</el-checkbox>
         </el-form-item>
         <el-form-item label="调度星期（北京）">
           <el-select v-model="editForm.weekday_cst" style="width:150px">
+            <el-option label="自动学习" :value="-2" />
             <el-option label="每天 / 固定间隔" :value="-1" />
             <el-option v-for="(w, i) in weekdays" :key="i" :label="w" :value="i" />
           </el-select>
@@ -249,6 +255,8 @@ const animeID = ref(0)
 const fillVisible = ref(false)
 const fillLoading = ref(false)
 const fill = ref(null)
+const fillIDs = computed(() => (fill.value?.entries || []).filter(e => e.action === 'download' && e.selected).map(e => e.item.id))
+let previewSequence = 0
 const fillMode = ref('missing')
 const fillTarget = ref(null)
 const editVisible = ref(false)
@@ -365,20 +373,29 @@ async function openFill(row) {
 }
 async function previewFill() {
   if (!fillTarget.value) return
+  const seq = ++previewSequence
+  fill.value = null
   fillLoading.value = true
   try {
-    fill.value = await api.post(`/subscriptions/${fillTarget.value.id}/fill`, { preview: true, mode: fillMode.value })
-  } catch (e) { ElMessage.error(e.message) } finally { fillLoading.value = false }
+    const result = await api.post(`/subscriptions/${fillTarget.value.id}/fill`, { preview: true, mode: fillMode.value })
+    if (seq === previewSequence) fill.value = result
+  } catch (e) {
+    if (seq === previewSequence) ElMessage.error(e.message)
+  } finally {
+    if (seq === previewSequence) fillLoading.value = false
+  }
 }
 async function executeFill() {
+  if (fillLoading.value || !fillIDs.value.length) return
   fillLoading.value = true
   try {
-    const res = await api.post(`/subscriptions/${fillTarget.value.id}/fill`, { mode: fillMode.value })
+    const res = await api.post(`/subscriptions/${fillTarget.value.id}/fill`, { mode: fillMode.value, item_ids: fillIDs.value })
     const records = res.records || []
     const sent = records.filter((r) => r.status === 'sent').length
     const failed = records.filter((r) => r.status === 'failed').length
     if (sent) ElMessage.success(`已推送 ${sent} 条`)
     if (failed) ElMessage.error(`失败 ${failed} 条`)
+    if (!sent && !failed) ElMessage.info('没有新增推送，所选资源可能已处理或正在排队')
     fillVisible.value = false
     load()
   } catch (e) { ElMessage.error(e.message) } finally { fillLoading.value = false }
@@ -392,7 +409,8 @@ function openEdit(row) {
   editForm.save_template = row.save_template || store.settings.default_template
   editForm.downloader_id = row.downloader_id || null
   editForm.t_cst = row.schedule?.t_cst || store.settings.default_t || '22:00'
-  editForm.weekday_cst = row.schedule?.weekday_cst ?? -1
+  editForm.t_locked = !!row.schedule?.t_locked
+  editForm.weekday_cst = row.params?.weekday_cst ?? -2
   editForm.subgroup_keys = (row.subgroups || []).map((s) => s.subgroup_key)
   editForm.filters = { ...emptyEdit().filters, ...(row.filters || {}) }
   if (!editForm.filters.fish_days) editForm.filters.fish_days = 30
@@ -404,13 +422,15 @@ async function saveEdit() {
   saving.value = true
   try {
     const filters = { ...editForm.filters, exclude: editForm.excludeText.split('\n').map((x) => x.trim()).filter(Boolean) }
-    const params = { ...(editing.value.params || {}), t_cst: editForm.t_cst, weekday_cst: editForm.weekday_cst }
+    const params = { ...(editing.value.params || {}), t_cst: editForm.t_cst, t_locked: editForm.t_locked }
+    if (editForm.weekday_cst === -2) delete params.weekday_cst
+    else params.weekday_cst = editForm.weekday_cst
     await api.put(`/subscriptions/${editing.value.id}`, {
       title: editForm.title,
       enabled: editForm.enabled,
       notify_enabled: editForm.notify_enabled,
       save_template: editForm.save_template,
-      downloader_id: editForm.downloader_id || null,
+      downloader_id: editForm.downloader_id || 0,
       subgroup_keys: editForm.subgroup_keys,
       params,
       filters,

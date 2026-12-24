@@ -92,7 +92,10 @@ func (s *Server) fillSubscription(w http.ResponseWriter, r *http.Request) {
 		Preview bool    `json:"preview"`
 		ItemIDs []int64 `json:"item_ids"`
 	}
-	_ = readJSON(r, &req)
+	if err := readJSON(r, &req); err != nil || (req.ItemIDs != nil && len(req.ItemIDs) == 0) || (req.Mode == "selected" && len(req.ItemIDs) == 0) {
+		writeError(w, 400, "invalid_fill", "补齐参数无效，请重新预览并选择资源", nil)
+		return
+	}
 	if req.Mode == "" {
 		req.Mode = "missing"
 	}
@@ -143,10 +146,13 @@ func (s *Server) restoreSubscription(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) enableSubscription(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Enabled bool `json:"enabled"`
+		Enabled *bool `json:"enabled"`
 	}
-	_ = readJSON(r, &req)
-	if err := s.App.SetSubscriptionEnabled(pathID(r), req.Enabled); err != nil {
+	if err := readJSON(r, &req); err != nil || req.Enabled == nil {
+		writeError(w, 400, "bad_request", "请指定是否启用", nil)
+		return
+	}
+	if err := s.App.SetSubscriptionEnabled(pathID(r), *req.Enabled); err != nil {
 		writeError(w, 500, "enable_failed", err.Error(), nil)
 		return
 	}

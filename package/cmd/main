@@ -45,7 +45,7 @@ start() {
   local pid=$!
   echo "$pid" > "$PID_FILE"
   local waited=0
-  while [ $waited -lt 20 ]; do
+  while [ $waited -lt 60 ]; do
     if ! kill -0 "$pid" 2>/dev/null; then
       rm -f "$PID_FILE"
       fail "后端启动失败，请查看 $LOG_FILE"
@@ -56,7 +56,8 @@ start() {
     sleep 0.5
     waited=$((waited + 1))
   done
-  return 0
+  stop
+  fail "启动超时，未创建服务套接字，请查看 $LOG_FILE"
 }
 
 stop() {

@@ -1,15 +1,19 @@
 #!/bin/bash
-set -u
+set -eu
+umask 077
 DIR="$(cd "$(dirname "$0")" && pwd)"
-"$DIR/main" stop >/dev/null 2>&1 || true
-VAR="${TRIM_PKGVAR:-/tmp/animerss}"
-if [ -f "$VAR/data/app.db" ]; then
-  mkdir -p "$VAR/backup"
-  stamp=$(date '+%Y%m%d%H%M%S')
-  for f in app.db app.db-wal app.db-shm; do
-    if [ -f "$VAR/data/$f" ]; then
-      cp -f "$VAR/data/$f" "$VAR/backup/$f.$stamp.bak" 2>/dev/null || true
+VAR="${TRIM_PKGVAR:?缺少应用数据目录}"
+"$DIR/main" stop
+# Current releases store app.db in TRIM_PKGVAR. Also retain the legacy layout.
+stamp=$(date '+%Y%m%d%H%M%S')
+for base in "$VAR" "$VAR/data"; do
+  [ -f "$base/app.db" ] || continue
+  dest="$VAR/backup/$stamp-$$"
+  if [ "$base" != "$VAR" ]; then dest="$dest/data"; fi
+  mkdir -p "$dest"
+  for f in app.db app.db-wal app.db-shm secret.key; do
+    if [ -f "$base/$f" ]; then
+      cp "$base/$f" "$dest/$f" || { echo "升级前备份失败，请检查存储空间与权限" >&2; exit 1; }
     fi
   done
-fi
-exit 0
+done

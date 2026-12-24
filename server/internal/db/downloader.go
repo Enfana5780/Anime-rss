@@ -106,7 +106,13 @@ func (db *DB) SetDefaultDownloader(id int64) error {
 		_ = tx.Rollback()
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE downloaders SET is_default=1 WHERE id=?`, id); err != nil {
+	res, err := tx.Exec(`UPDATE downloaders SET is_default=1 WHERE id=? AND enabled=1`, id)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n != 1 {
+			err = sql.ErrNoRows
+		}
+	}
+	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}

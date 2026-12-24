@@ -21,7 +21,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"authorized_paths": s.App.Paths.Authorized(),
 		"app": map[string]any{
 			"display_name": "番剧订阅", "english_name": "Anime RSS", "appname": "animerss",
-			"version": "0.4.15", "maintainer": "Enfana5780", "license": "MIT",
+			"version": "0.4.18", "maintainer": "Enfana5780", "license": "MIT",
 			"tmdb_enabled": false,
 		},
 		"disclaimer": "本工具为中立的技术辅助工具，不存储或分发任何内容。订阅源、下载器与代理均需用户自行配置，用户对内容的合法使用负责。",
@@ -180,7 +180,7 @@ func (s *Server) metadataSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"bangumi": map[string]any{
 			"base_url":   s.App.DB.GetSetting("bangumi_api_base"),
-			"user_agent": valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)"),
+			"user_agent": valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)"),
 			"enabled":    true,
 		},
 		"mikan":    map[string]any{"enabled": true, "use_page": true},
@@ -258,7 +258,7 @@ func (s *Server) createDownloader(w http.ResponseWriter, r *http.Request) {
 		Kind: req.Kind, Name: req.Name, URL: strings.TrimRight(req.URL, "/"), Username: req.Username,
 		PasswordEnc: enc, SaveRoot: req.SaveRoot, MaxConcurrent: req.MaxConcurrent,
 		DelaySeconds: req.DelaySeconds, AutoDeleteCompleted: req.AutoDeleteCompleted, FirstPriority: req.FirstPriority,
-		Enabled: enabled, IsDefault: req.IsDefault || len(list) == 0,
+		Enabled: enabled, IsDefault: enabled && (req.IsDefault || len(list) == 0),
 	}
 	id, err := s.App.DB.CreateDownloader(d)
 	if err != nil {
@@ -291,6 +291,9 @@ func (s *Server) updateDownloader(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		old.Enabled = *req.Enabled
 	}
+	if !old.Enabled {
+		old.IsDefault = false
+	}
 	if req.Password != "" {
 		old.PasswordEnc, _ = s.App.Cipher.Encrypt(req.Password)
 	}
@@ -311,8 +314,11 @@ func (s *Server) deleteDownloader(w http.ResponseWriter, r *http.Request) {
 	}
 	if d != nil && d.IsDefault {
 		list, _ := s.App.DB.ListDownloaders()
-		if len(list) > 0 {
-			_ = s.App.DB.SetDefaultDownloader(list[0].ID)
+		for _, candidate := range list {
+			if candidate.Enabled {
+				_ = s.App.DB.SetDefaultDownloader(candidate.ID)
+				break
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -351,6 +357,9 @@ func (s *Server) defaultDownloader(w http.ResponseWriter, r *http.Request) {
 func validateDownloaderReq(req downloaderRequest) error {
 	if req.Kind != "qbittorrent" && req.Kind != "qbittorrent_enhanced" && req.Kind != "transmission" && req.Kind != "aria2" {
 		return fmt.Errorf("下载器类型必须是 qbittorrent、qbittorrent_enhanced、transmission 或 aria2")
+	}
+	if req.SaveRoot != "" && !filepath.IsAbs(req.SaveRoot) {
+		return fmt.Errorf("下载器保存根目录需要填写绝对路径")
 	}
 	if strings.TrimSpace(req.Name) == "" {
 		return fmt.Errorf("请填写下载器名称")

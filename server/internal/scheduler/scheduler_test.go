@@ -67,19 +67,19 @@ func TestArmedSchedule(t *testing.T) {
 	if r.State != "MISSED" || r.MissedWeeks != 1 {
 		t.Fatalf("after medium state=%s missed=%d", r.State, r.MissedWeeks)
 	}
-	if !r.NextPollAt.Equal(mustTime(t, "2026-12-01 12:00")) {
+	if !r.NextPollAt.Equal(mustTime(t, "2026-12-01 08:00")) {
 		t.Fatalf("after medium next = %s", r.NextPollAt)
 	}
 }
 
-func TestFoundGoesDailyImmediately(t *testing.T) {
+func TestFoundWaitsForNextWeek(t *testing.T) {
 	now := mustTime(t, "2026-11-30 22:00")
 	st := model.Schedule{State: "ARMED", WeekKey: "2026-11-30", FoundThisWeek: true}
 	r := Compute(now, baseCfg(), st)
 	if r.State != "DAILY" {
 		t.Fatalf("state = %s", r.State)
 	}
-	if !r.NextPollAt.Equal(mustTime(t, "2026-12-01 12:00")) {
+	if !r.NextPollAt.Equal(mustTime(t, "2026-12-07 21:45")) {
 		t.Fatalf("next = %s", r.NextPollAt)
 	}
 }
@@ -91,7 +91,7 @@ func TestMissedSchedule(t *testing.T) {
 	if r.State != "MISSED" || r.MissedWeeks != 1 {
 		t.Fatalf("at medium end state=%s missed=%d", r.State, r.MissedWeeks)
 	}
-	if !r.NextPollAt.Equal(mustTime(t, "2026-12-01 12:00")) {
+	if !r.NextPollAt.Equal(mustTime(t, "2026-12-01 08:00")) {
 		t.Fatalf("at medium end next=%s", r.NextPollAt)
 	}
 }
@@ -134,8 +134,8 @@ func TestLateNightWindowDoesNotSpillIntoNextDay(t *testing.T) {
 	if r.State != "MISSED" {
 		t.Fatalf("after medium state=%s", r.State)
 	}
-	if !r.NextPollAt.Equal(mustTime(t, "2026-12-05 21:00")) {
-		t.Fatalf("after medium next=%s, want 21:00 daily", r.NextPollAt)
+	if !r.NextPollAt.Equal(mustTime(t, "2026-12-05 11:25")) {
+		t.Fatalf("after medium next=%s, want six hours later", r.NextPollAt)
 	}
 }
 

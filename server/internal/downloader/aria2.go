@@ -149,6 +149,9 @@ func (a *Aria2) Status(ctx context.Context, remoteID, infoHash string) (*TaskSta
 		ErrorMessage    string `json:"errorMessage"`
 		Bittorrent      struct {
 			Name string `json:"name"`
+			Info struct {
+				Name string `json:"name"`
+			} `json:"info"`
 		} `json:"bittorrent"`
 		Files []struct {
 			Path string `json:"path"`
@@ -162,6 +165,9 @@ func (a *Aria2) Status(ctx context.Context, remoteID, infoHash string) (*TaskSta
 	progress := 0.0
 	if total > 0 {
 		progress = float64(completed) / float64(total)
+	}
+	if out.Bittorrent.Info.Name != "" {
+		out.Bittorrent.Name = out.Bittorrent.Info.Name
 	}
 	path := out.Dir
 	switch {

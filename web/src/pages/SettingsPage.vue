@@ -228,12 +228,7 @@ async function preview() {
 async function save() {
   saving.value = true
   try {
-    let notifyTemplate = form.notify_template
-    try {
-      const latest = await api.get('/settings')
-      notifyTemplate = latest.settings?.notify_template ?? notifyTemplate
-    } catch { /* keep the loaded value if the refresh fails */ }
-    const res = await api.put('/settings', { ...form, notify_template: notifyTemplate })
+    const res = await api.put('/settings', form)
     store.settings = res.settings
     ElMessage.success('设置已保存')
     await store.refreshGlobal()

@@ -19,17 +19,17 @@
           </div>
         </div>
         <div class="dl-meta">
-          <span>保存根目录：{{ d.save_root || '跟随下载器' }}</span>
+          <span>保存根目录：{{ d.save_root || '跟随全局设置' }}</span>
           <span v-if="d.max_concurrent">同时下载：{{ d.max_concurrent }}</span>
           <span>密码：{{ d.has_password ? '已保存（不回显）' : '无' }}</span>
           <span v-if="d.delay_seconds">延迟：{{ d.delay_seconds }} 秒</span>
           <span v-if="d.auto_delete_completed">完成后自动删除任务（保留文件）</span>
-          <span v-if="d.first_priority">优先保留（qB）</span>
+          <span v-if="d.first_priority">优先下载首尾分块（qB）</span>
         </div>
         <div class="row-gap">
           <el-button size="small" @click="test(d)" :loading="testing === d.id">测试连接</el-button>
           <el-button size="small" @click="openEdit(d)">编辑</el-button>
-          <el-button v-if="!d.is_default" size="small" @click="setDefault(d)">设为默认</el-button>
+          <el-button v-if="d.enabled && !d.is_default" size="small" @click="setDefault(d)">设为默认</el-button>
           <el-button size="small" type="danger" plain @click="remove(d)">删除</el-button>
           <span v-if="versions[d.id]" class="small" style="color:var(--brand)">{{ versions[d.id] }}</span>
         </div>
@@ -60,7 +60,7 @@
           <div class="small muted" style="margin-top:4px">密码只写，不会通过接口回显；数据库中使用 AES-GCM 加密。</div>
         </el-form-item>
         <el-form-item label="保存根目录">
-          <el-input v-model="form.save_root" placeholder="可选；需与下载器看到的绝对路径一致" />
+          <el-input v-model="form.save_root" placeholder="同一目录在下载器中的绝对路径，留空跟随全局设置" />
         </el-form-item>
         <el-form-item label="同时下载上限">
           <el-input-number v-model="form.max_concurrent" :min="0" :max="100" controls-position="right" />
@@ -74,12 +74,12 @@
           <el-switch v-model="form.auto_delete_completed" />
           <span class="small muted" style="margin-left:8px">完成后删除下载器任务，不删除文件</span>
         </el-form-item>
-        <el-form-item label="优先保留">
+        <el-form-item v-if="form.kind.startsWith('qbittorrent')" label="首尾分块优先">
           <el-switch v-model="form.first_priority" />
           <span class="small muted" style="margin-left:8px">仅 qBittorrent；启用 firstLastPiecePrio</span>
         </el-form-item>
         <el-form-item label="启用"><el-switch v-model="form.enabled" /></el-form-item>
-        <el-form-item label="设为默认"><el-switch v-model="form.is_default" /></el-form-item>
+        <el-form-item label="设为默认"><el-switch :disabled="!form.enabled" v-model="form.is_default" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -107,7 +107,7 @@ const kindLabel = { qbittorrent: 'qBittorrent', qbittorrent_enhanced: 'qBittorre
 const form = reactive(emptyForm())
 
 function emptyForm() {
-  return { kind: 'qbittorrent', name: '', url: '', username: '', password: '', save_root: '', max_concurrent: 0, enabled: true, is_default: false }
+  return { kind: 'qbittorrent', name: '', url: '', username: '', password: '', save_root: '', max_concurrent: 0, delay_seconds: 0, auto_delete_completed: false, first_priority: false, enabled: true, is_default: false }
 }
 async function load() {
   loading.value = true
@@ -134,7 +134,11 @@ function openEdit(d) {
 async function save() {
   saving.value = true
   try {
-    if (editing.value) await api.put(`/downloaders/${editing.value.id}`, form)
+    if (!form.enabled) form.is_default = false
+    if (editing.value) {
+      await api.put(`/downloaders/${editing.value.id}`, form)
+      delete versions[editing.value.id]
+    }
     else await api.post('/downloaders', form)
     ElMessage.success('已保存')
     dialogVisible.value = false
@@ -164,7 +168,7 @@ onMounted(load)
 </script>
 
 <style scoped>
-.downloader-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+.downloader-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; }
 .downloader-card { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .dl-icon {
   width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center;

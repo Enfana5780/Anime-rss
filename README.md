@@ -7,7 +7,7 @@
   ![go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)
   ![vue](https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vue.js&logoColor=white)
   ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
-  ![version](https://img.shields.io/badge/version-0.4.15-0ea5e9?style=flat-square)
+  ![version](https://img.shields.io/badge/version-0.4.18-0ea5e9?style=flat-square)
   [![GitHub](https://img.shields.io/badge/GitHub-Anime--rss-181717?style=flat-square&logo=github)](https://github.com/Enfana5780/Anime-rss)
 </div>
 
@@ -73,7 +73,7 @@ Anime RSS（中文名：番剧订阅）是一个运行在飞牛 fnOS 上的新�
 2. **下载器**：设置 → 下载器 → 添加实例 → 测试连接 → 设为默认。
 3. **数据源**：默认只启用 Mikan；dmhy、bangumi.moe、Nyaa 默认关闭，可按需开启。
 4. **代理（可选）**：设置 → 代理 → 导入订阅 → 启动 mihomo → 选择节点；再在数据源中为需要代理的源选择「代理」。
-5. **通知（可选）**：设置 → 通知 → 添加渠道 → 发送测试消息。
+5. **通知（可选）**：设置 → 通知 → 选择通知风格 → 保存风格 → 添加渠道 → 发送测试消息。番喵撒娇和温柔陪伴按事件随机选句，可在预览中点「换一句」。渠道独立模板优先，留空时跟随全局设置。
 6. **订阅**：新番周表 → 点击卡片 → 选择字幕组 → 订阅此番；或到「检索」直接搜索并推送单集。
 
 ## 构建 FPK

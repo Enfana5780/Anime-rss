@@ -458,6 +458,7 @@ a { color: inherit; }
 .el-table__inner-wrapper::before { background-color: var(--line); }
 
 .el-dialog {
+  max-width: calc(100vw - 32px);
   --el-dialog-bg-color: var(--card);
   --el-dialog-border-radius: 20px;
   background: var(--card);
@@ -536,8 +537,11 @@ a { color: inherit; }
   .panel::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
   .panel::-webkit-scrollbar-track { background: transparent; }
   .panel-pad { padding: 14px; }
-  .el-table { min-width: 640px; }
-  .el-dialog__body { overflow-x: auto; }
+  .el-table { min-width: 0; width: 100%; }
+  .el-dialog__body { overflow-x: auto; padding: 10px 4px 16px; }
+  .el-dialog__header { padding: 8px 32px 12px 4px; }
+  .el-dialog__footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .el-dialog__footer .el-button + .el-button { margin-left: 0; }
   .el-dialog { width: 94vw !important; max-width: 94vw; }
   .settings-tabs > .el-tabs__header { margin-bottom: 12px; }
   .settings-tabs .el-tabs__nav-wrap { overflow-x: auto; scrollbar-width: none; }

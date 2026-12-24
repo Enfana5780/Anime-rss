@@ -133,3 +133,17 @@ func (db *DB) NotifiedSince(subID *int64, event string, since string) bool {
 	_ = db.SQL.QueryRow(q, args...).Scan(&n)
 	return n > 0
 }
+
+// Read and update the style/template pair atomically so a delivery never
+// combines a new style with a template from an earlier save.
+func (db *DB) NotificationPreferences() (style, template string) {
+	_ = db.SQL.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key='notify_style'),'template'),
+        COALESCE((SELECT value FROM settings WHERE key='notify_template'),'')`).Scan(&style, &template)
+	return
+}
+
+func (db *DB) SaveNotificationPreferences(style, template string) error {
+	_, err := db.SQL.Exec(`INSERT INTO settings(key,value) VALUES('notify_style',?),('notify_template',?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`, style, template)
+	return err
+}

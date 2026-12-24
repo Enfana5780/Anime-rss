@@ -16,17 +16,23 @@ sha256_check() {
     shasum -a 256 -c -
   fi
 }
-if [ ! -x "$DEST/mihomo" ]; then
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [ ! -f "$DEST/mihomo" ]; then
   echo "Downloading mihomo ${VERSION}..."
-  curl -fL --retry 3 "$URL" -o "$DEST/mihomo.gz"
-  echo "$SHA  $DEST/mihomo.gz" | sha256_check
-  gunzip -f "$DEST/mihomo.gz"
-  chmod +x "$DEST/mihomo"
+  curl -fL --retry 3 "$URL" -o "$work/mihomo.gz"
+  gzip -dc "$work/mihomo.gz" > "$work/mihomo"
+  echo "$SHA  $work/mihomo" | sha256_check
+  mv "$work/mihomo" "$DEST/mihomo"
 fi
+echo "$SHA  $DEST/mihomo" | sha256_check
+chmod +x "$DEST/mihomo"
 if [ ! -f "$DEST/geoip.metadb" ]; then
   echo "Downloading geoip.metadb..."
-  curl -fL --retry 3 "$GEO_URL" -o "$DEST/geoip.metadb"
-  echo "$GEO_SHA  $DEST/geoip.metadb" | sha256_check
+  curl -fL --retry 3 "$GEO_URL" -o "$work/geoip.metadb"
+  echo "$GEO_SHA  $work/geoip.metadb" | sha256_check
+  mv "$work/geoip.metadb" "$DEST/geoip.metadb"
 fi
-echo "mihomo: $("$DEST/mihomo" -v 2>/dev/null | head -1 || true)"
+echo "$GEO_SHA  $DEST/geoip.metadb" | sha256_check
+echo "mihomo: $VERSION (linux/amd64)"
 echo "done: $DEST"

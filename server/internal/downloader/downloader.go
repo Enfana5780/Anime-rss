@@ -12,6 +12,7 @@ type AddOptions struct {
 	Tags          []string
 	Paused        bool
 	FilesWanted   []int
+	FilesUnwanted []int
 	FirstPriority bool
 }
 

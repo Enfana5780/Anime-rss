@@ -237,7 +237,49 @@ func (db *DB) Migrate() error {
 			"AnimeRSS/0.4.14 (+https://github.com/Enfana5780/anime-rss)")
 		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(19, ?)`, util.NowString())
 	}
+	var v20 int
+	_ = db.SQL.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version=20`).Scan(&v20)
+	if v20 == 0 {
+		_, _ = db.SQL.Exec(`UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?`,
+			"AnimeRSS/0.4.16 (+https://github.com/Enfana5780/anime-rss)",
+			"AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)")
+		_, _ = db.SQL.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES(20, ?)`, util.NowString())
+	}
+	if err := db.migrateV21(); err != nil {
+		return err
+	}
 	return db.seed()
+}
+
+func (db *DB) migrateV21() error {
+	var done bool
+	if err := db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=21)").Scan(&done); err != nil || done {
+		return err
+	}
+	tx, err := db.SQL.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS subscription_baselines (subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE, value TEXT NOT NULL)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?", "AnimeRSS/0.4.17 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.16 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS subscription_archives (subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT OR IGNORE INTO subscription_archives SELECT s.id FROM subscriptions s JOIN anime a ON a.id=s.anime_id WHERE a.status='archived'"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE subscriptions SET enabled=0 WHERE id IN (SELECT subscription_id FROM subscription_archives)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO schema_migrations(version, applied_at) VALUES(21, ?)", util.NowString()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (db *DB) migrateV3() error {
@@ -537,7 +579,7 @@ func (db *DB) seed() error {
 		"site_request_interval": "2",
 		"last_health_check":     "",
 		"bangumi_api_base":      "https://api.bgm.tv",
-		"bangumi_user_agent":    "AnimeRSS/0.4.15 (+https://github.com/Enfana5780/anime-rss)",
+		"bangumi_user_agent":    "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)",
 		"geox_url":              "",
 		"postprocess_enabled":   "false",
 		"rename_mode":           "pn",
@@ -550,7 +592,11 @@ func (db *DB) seed() error {
 		"completed_template":    "${title}",
 		"auto_migrate_finished": "false",
 		"auto_replace":          "false",
+		"notify_style":          "template",
 		"notify_template":       "[${emoji}] ${action}\n${title} 第 ${episodeFormat} 集\n${subgroup}\n${text}",
+	}
+	if _, err := db.SQL.Exec("UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?", defaults["bangumi_user_agent"], "AnimeRSS/0.4.17 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
+		return err
 	}
 	for k, v := range defaults {
 		if err := db.setDefault(k, v); err != nil {
@@ -670,23 +716,21 @@ func (db *DB) Settings() model.Settings {
 
 func (db *DB) SaveSettings(s model.Settings) error {
 	pairs := map[string]string{
-		"save_root":             s.SaveRoot,
-		"movie_root":            s.MovieRoot,
-		"default_template":      s.DefaultTemplate,
-		"daily_check":           s.DailyCheck,
-		"default_t":             s.DefaultT,
-		"high_interval_min":     strconv.Itoa(s.HighIntervalMin),
-		"hiatus_weeks":          strconv.Itoa(s.HiatusWeeks),
-		"request_timeout_sec":   strconv.Itoa(s.RequestTimeoutSec),
-		"torrent_rate_per_min":  strconv.Itoa(s.TorrentRatePerMin),
-		"log_level":             s.LogLevel,
-		"theme":                 s.Theme,
-		"auto_switch_mirrors":   boolStr(s.AutoSwitchMirrors),
-		"onboarding_done":       boolStr(s.OnboardingDone),
-		"metadata_priority":     s.MetadataPriority,
-		"proxy_enabled":         boolStr(s.ProxyEnabled),
-		"proxy_port":            strconv.Itoa(s.ProxyPort),
-		"proxy_controller_port": strconv.Itoa(s.ProxyControllerPort),
+		"save_root":            s.SaveRoot,
+		"movie_root":           s.MovieRoot,
+		"default_template":     s.DefaultTemplate,
+		"daily_check":          s.DailyCheck,
+		"default_t":            s.DefaultT,
+		"high_interval_min":    strconv.Itoa(s.HighIntervalMin),
+		"hiatus_weeks":         strconv.Itoa(s.HiatusWeeks),
+		"request_timeout_sec":  strconv.Itoa(s.RequestTimeoutSec),
+		"torrent_rate_per_min": strconv.Itoa(s.TorrentRatePerMin),
+		"log_level":            s.LogLevel,
+		"theme":                s.Theme,
+		"auto_switch_mirrors":  boolStr(s.AutoSwitchMirrors),
+		"onboarding_done":      boolStr(s.OnboardingDone),
+		"metadata_priority":    s.MetadataPriority,
+		// Proxy state, bound ports and notification template have dedicated writers.
 		"tmdb_notice":           s.TMDBNotice,
 		"postprocess_enabled":   boolStr(s.PostProcessEnabled),
 		"rename_mode":           s.RenameMode,
@@ -698,7 +742,6 @@ func (db *DB) SaveSettings(s model.Settings) error {
 		"completed_template":    s.CompletedTemplate,
 		"auto_migrate_finished": boolStr(s.AutoMigrateFinished),
 		"auto_replace":          boolStr(s.AutoReplace),
-		"notify_template":       s.NotifyTemplate,
 	}
 	tx, err := db.SQL.Begin()
 	if err != nil {
@@ -832,9 +875,9 @@ func (db *DB) CacheDelete(provider, key string) {
 func (db *DB) Cleanup() {
 	cutRSS := time.Now().In(util.CST).AddDate(0, 0, -180).Format(time.RFC3339)
 	cutDL := time.Now().In(util.CST).AddDate(0, 0, -365).Format(time.RFC3339)
-	_, _ = db.SQL.Exec(`DELETE FROM rss_items WHERE first_seen_at < ?`, cutRSS)
-	_, _ = db.SQL.Exec(`DELETE FROM download_records WHERE created_at < ?`, cutDL)
-	_, _ = db.SQL.Exec(`DELETE FROM metadata_cache WHERE datetime(fetched_at) < datetime('now', '-' || ttl_seconds || ' seconds')`)
+	_, _ = db.SQL.Exec(`DELETE FROM rss_items WHERE first_seen_at < ? AND bangumi_id IS NULL AND subscription_id IS NULL AND id NOT IN (SELECT rss_item_id FROM download_records WHERE rss_item_id IS NOT NULL)`, cutRSS)
+	_, _ = db.SQL.Exec(`DELETE FROM download_records WHERE created_at < ? AND subscription_id IS NULL AND status NOT IN ('sent','pending')`, cutDL)
+	_, _ = db.SQL.Exec(`DELETE FROM metadata_cache WHERE provider NOT IN ('season','mikan_page') AND datetime(fetched_at) < datetime('now', '-' || ttl_seconds || ' seconds')`)
 }
 
 func (db *DB) RecordSourceFailure(id string) int {

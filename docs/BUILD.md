@@ -7,6 +7,8 @@
 - 官方 fnpack 1.2.3（macOS arm64 可用 `fnpack-1.2.3-darwin-arm64`）
 - macOS/Linux 构建机（交叉编译后端到 linux/amd64）
 
+本地可将 fnpack 放在项目的 `.tools/fnpack`，也可设置 `FNPACK` 指定路径。签名沿用本机 fnpack 配置。仅在本机测试时可用 `FNPACK_NOSIGN=1 ./scripts/build.sh` 生成未签名包。代理内核按解压后的二进制校验，GeoIP 数据库按原文件校验。已有文件通过校验后可直接复用。
+
 ## 一键构建
 
 ```bash
@@ -59,7 +61,7 @@ appcenter-cli stop animerss
    shasum -a 256 package/animerss.fpk
    ```
 
-4. 创建与版本一致的 tag，例如 `v0.4.15`，在 GitHub Release 中上传 `package/animerss.fpk`，并附上 SHA-256。
+4. 创建与版本一致的 tag，例如 `v0.4.18`，在 GitHub Release 中上传 `package/animerss.fpk`，并附上 SHA-256。
 5. 仓库本身不提交 `package/animerss.fpk`、`package/app/bin/`、`package/app/www/` 与 `web/node_modules/`，这些路径已在 `.gitignore` 中排除。
 
 ## 手工检查清单

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Enfana5780/anime-rss/internal/db"
 	"github.com/Enfana5780/anime-rss/internal/downloader"
 	"github.com/Enfana5780/anime-rss/internal/filter"
 	"github.com/Enfana5780/anime-rss/internal/model"
@@ -203,7 +204,7 @@ func (a *App) pushOneWith(ctx context.Context, sub *model.Subscription, anime *m
 		return r, err
 	}
 	opts := downloader.AddOptions{
-		InfoHash: it.InfoHash, SavePath: savePath, Category: "AnimeRSS",
+		InfoHash: it.InfoHash, SavePath: mapMount(savePath, settings.SaveRoot, dl.SaveRoot), Category: "AnimeRSS",
 		Tags: append([]string{"AnimeRSS"}, it.SourceID), FirstPriority: dl.FirstPriority,
 	}
 	remote, err := adapter.AddTorrent(ctx, torrent, opts)
@@ -305,7 +306,7 @@ func (a *App) recordFor(sub *model.Subscription, anime *model.Anime, it *model.R
 		id := sub.ID
 		rec.SubscriptionID = &id
 	}
-	if anime != nil {
+	if anime != nil && anime.ID > 0 {
 		id := anime.ID
 		rec.AnimeID = &id
 	}
@@ -321,7 +322,7 @@ func (a *App) recordFor(sub *model.Subscription, anime *model.Anime, it *model.R
 		var existing int64
 		if err := a.DB.SQL.QueryRow(`SELECT id FROM download_records WHERE subscription_id=? AND infohash=?`, sub.ID, it.InfoHash).Scan(&existing); err == nil {
 			rec.ID = existing
-			_ = a.DB.UpdateDownloadRecord(existing, status, reason, remoteID, errMsg)
+			_ = a.DB.UpdateDownloadRecord(rec)
 			_ = a.DB.SQL.QueryRow(`SELECT created_at FROM download_records WHERE id=?`, existing).Scan(&rec.CreatedAt)
 			rec.UpdatedAt = util.NowString()
 			return rec
@@ -500,6 +501,10 @@ func (a *App) PushItems(ctx context.Context, ids []int64, subID *int64, download
 			lastErr = fmt.Errorf("条目缺少番组信息")
 			continue
 		}
+		if sub != nil {
+			adjusted := applyEpisodeOffset(*it, sub.Filters)
+			it = &adjusted
+		}
 		rec, err := a.pushOneWith(ctx, sub, anime, it, downloaderID, "")
 		if rec != nil {
 			out = append(out, *rec)
@@ -522,7 +527,7 @@ func (a *App) FillPreview(ctx context.Context, subID int64, mode string) (*FillP
 		}
 		return nil, nil
 	}()
-	items, err := a.fetchSubscriptionItems(ctx, sub, anime)
+	items, err := a.fetchFeeds(ctx, sub, anime, true, nil, db.Baseline{})
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +572,18 @@ func (a *App) buildFillPreview(sub *model.Subscription, anime *model.Anime, item
 			_ = res
 		}
 	}
-	chosen := chooseBest(passed, map[int64]int{})
+	ranks := map[string]int{}
+	for i, sg := range sub.Subgroups {
+		ranks[sg.SubgroupKey] = i
+		if sg.Name != "" {
+			ranks[sg.Name] = i
+		}
+	}
+	priority := map[int64]int{}
+	for _, it := range passed {
+		priority[it.ID] = filter.SortByPriority(subgroupNames(it), ranks)
+	}
+	chosen := chooseBest(passed, priority)
 	sort.SliceStable(chosen, func(i, j int) bool { return episodeOf(chosen[i]) < episodeOf(chosen[j]) })
 	latest := 0.0
 	for _, it := range chosen {
@@ -621,10 +637,16 @@ func (a *App) buildFillPreview(sub *model.Subscription, anime *model.Anime, item
 			}
 		} else if it.Episode == nil && !it.IsBatch {
 			selected = !a.DB.ItemPushed(it.InfoHash)
+			if !selected {
+				action, reason = "skip", "已推送"
+			}
 		}
 		if it.IsBatch {
-			action = "skip"
-			reason = "合集不自动下载"
+			selected = mode == "all" && sub.Filters.AllowBatch && !a.DB.HasDownload(sub.ID, it.InfoHash)
+			if !selected {
+				action = "skip"
+				reason = "合集仅在允许合集并选择全部时补齐"
+			}
 		}
 		preview.Entries = append(preview.Entries, FillEntry{Item: it, Action: action, Reason: reason, Selected: selected && action == "download"})
 	}
@@ -646,6 +668,9 @@ func (a *App) Fill(ctx context.Context, subID int64, mode string, itemIDs []int6
 func (a *App) FillWithTrigger(ctx context.Context, subID int64, mode string, itemIDs []int64, trigger string) (out []model.DownloadRecord, err error) {
 	started := time.Now()
 	sub, _ := a.DB.GetSubscription(subID)
+	a.localMu.Lock()
+	delete(a.localCache, subID)
+	a.localMu.Unlock()
 	defer func() { a.recordFillLog(sub, trigger, started, out, err) }()
 	preview, err := a.FillPreview(ctx, subID, mode)
 	if err != nil {
@@ -713,6 +738,10 @@ func (a *App) RetryDownload(ctx context.Context, recordID int64) (*model.Downloa
 	var dl *int64
 	if rec.DownloaderID != nil {
 		dl = rec.DownloaderID
+	}
+	if sub != nil {
+		adjusted := applyEpisodeOffset(*it, sub.Filters)
+		it = &adjusted
 	}
 	return a.pushOneWith(ctx, sub, anime, it, dl, "")
 }

@@ -175,16 +175,16 @@ func (m *Manager) WriteConfig(subscription string) error {
 			"sub": map[string]any{
 				"type":     "http",
 				"url":      subscription,
-				"interval": 3600,
+				"interval": 86400,
 				"path":     "./providers/sub.yaml",
 				"health-check": map[string]any{
-					"enable": true, "url": "https://www.gstatic.com/generate_204", "interval": 300,
+					"enable": true, "url": "https://www.gstatic.com/generate_204", "interval": 1800,
 				},
 			},
 		},
 		"proxy-groups": []any{
 			map[string]any{"name": "PROXY", "type": "select", "use": []string{"sub"}},
-			map[string]any{"name": "AUTO", "type": "url-test", "use": []string{"sub"}, "url": "https://www.gstatic.com/generate_204", "interval": 300},
+			map[string]any{"name": "AUTO", "type": "url-test", "use": []string{"sub"}, "url": "https://www.gstatic.com/generate_204", "interval": 1800},
 		},
 		"rules": []string{"GEOIP,LAN,DIRECT", "GEOIP,CN,DIRECT", "MATCH,PROXY"},
 	}

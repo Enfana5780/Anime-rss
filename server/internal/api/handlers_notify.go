@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/Enfana5780/anime-rss/internal/model"
+	"github.com/Enfana5780/anime-rss/internal/service"
 	"github.com/Enfana5780/anime-rss/internal/util"
 )
 
-var notificationSecretKeys = []string{"bot_token", "password", "sendkey", "device_key", "token", "secret"}
+var notificationSecretKeys = []string{"bot_token", "password", "sendkey", "device_key", "token", "secret", "endpoint"}
 
 type notificationRequest struct {
 	Name     string         `json:"name"`
@@ -45,7 +46,79 @@ func maskNotificationConfig(s *Server, raw string) map[string]any {
 			}
 		}
 	}
+	maskWebhookHeaders(cfg)
 	return cfg
+}
+
+func headerMap(v any) (map[string]any, bool) {
+	switch h := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(h))
+		for k, x := range h {
+			out[k] = x
+		}
+		return out, true
+	case map[string]string:
+		out := make(map[string]any, len(h))
+		for k, x := range h {
+			out[k] = x
+		}
+		return out, true
+	case string:
+		var out map[string]any
+		if json.Unmarshal([]byte(h), &out) == nil {
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+func sensitiveHeaderKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	for _, part := range []string{"authorization", "token", "secret", "password", "cookie", "api-key", "apikey"} {
+		if strings.Contains(k, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func maskWebhookHeaders(cfg map[string]any) {
+	headers, ok := headerMap(cfg["headers"])
+	if !ok {
+		return
+	}
+	for k, v := range headers {
+		if str, ok := v.(string); ok && str != "" && sensitiveHeaderKey(k) {
+			headers[k] = util.MaskSecret(str)
+		}
+	}
+	cfg["headers"] = headers
+}
+
+func restoreWebhookHeaders(cfg, prev map[string]any) {
+	headers, ok := headerMap(cfg["headers"])
+	if !ok {
+		return
+	}
+	oldHeaders, ok := headerMap(prev["headers"])
+	if !ok {
+		return
+	}
+	for k, v := range headers {
+		str, ok := v.(string)
+		if !ok {
+			continue
+		}
+		old, ok := oldHeaders[k].(string)
+		if !ok {
+			continue
+		}
+		if str == util.MaskSecret(old) {
+			headers[k] = old
+		}
+	}
+	cfg["headers"] = headers
 }
 
 func applyNotificationRequest(s *Server, old *model.Notification, req notificationRequest) (*model.Notification, error) {
@@ -61,14 +134,53 @@ func applyNotificationRequest(s *Server, old *model.Notification, req notificati
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
-	if old != nil {
-		prev := decryptNotificationConfig(s, old.ConfigJSON)
-		for _, k := range notificationSecretKeys {
-			if v, ok := cfg[k].(string); ok && (v == "" || strings.HasPrefix(v, "**")) {
-				if pv, ok := prev[k]; ok {
-					cfg[k] = pv
+	if req.Retry < 0 || req.Retry > 10 {
+		return nil, fmt.Errorf("重试次数不能超过 10")
+	}
+	if req.Channel == "webhook" {
+		delete(cfg, "headersText")
+		if raw, exists := cfg["headers"]; exists {
+			headers, ok := headerMap(raw)
+			if !ok || headers == nil {
+				return nil, fmt.Errorf("请求头必须是 JSON 对象")
+			}
+			for k, v := range headers {
+				val, ok := v.(string)
+				if !ok || strings.TrimSpace(k) == "" || strings.ContainsAny(k+val, "\r\n") {
+					return nil, fmt.Errorf("请求头名称和内容必须是单行字符串")
 				}
 			}
+			cfg["headers"] = headers
+		}
+	}
+	if old != nil && old.Channel == req.Channel {
+		prev := decryptNotificationConfig(s, old.ConfigJSON)
+		// PUT semantics from the UI send the full form, but external clients
+		// may send only changed fields. Start from the old config so omitted
+		// keys are preserved.
+		merged := make(map[string]any, len(prev)+len(cfg))
+		for k, v := range prev {
+			merged[k] = v
+		}
+		for k, v := range cfg {
+			merged[k] = v
+		}
+		cfg = merged
+		for _, k := range notificationSecretKeys {
+			if v, ok := cfg[k].(string); ok {
+				if pv, ok := prev[k].(string); ok {
+					// MaskSecret keeps a prefix/suffix for long secrets, so a
+					// simple HasPrefix("**") check misses values like
+					// abk_****ef. Compare against the exact masked value.
+					if (v == "" && k != "endpoint") || v == util.MaskSecret(pv) {
+						cfg[k] = pv
+					}
+				}
+			}
+		}
+		restoreWebhookHeaders(cfg, prev)
+		if req.Channel == "astrbot" && notificationCfgString(cfg, "url") != notificationCfgString(prev, "url") && notificationCfgString(cfg, "token") == notificationCfgString(prev, "token") && notificationCfgString(prev, "token") != "" {
+			return nil, fmt.Errorf("更换 AstrBot 地址时请重新填写 API Key")
 		}
 	}
 	b, err := json.Marshal(cfg)
@@ -171,6 +283,28 @@ func notificationCfgString(cfg map[string]any, key string) string {
 	return ""
 }
 
+func (s *Server) resolveAstrBotCredentials(id int64, rawURL, token string) (string, string) {
+	if id <= 0 {
+		return rawURL, token
+	}
+	n, err := s.App.DB.GetNotification(id)
+	if err != nil {
+		return rawURL, token
+	}
+	stored := decryptNotificationConfig(s, n.ConfigJSON)
+	if strings.TrimSpace(rawURL) == "" {
+		rawURL = notificationCfgString(stored, "url")
+	}
+	saved := notificationCfgString(stored, "token")
+	if strings.TrimSpace(token) == "" || token == util.MaskSecret(saved) {
+		if n.Channel != "astrbot" || strings.TrimRight(strings.TrimSpace(rawURL), "/") != strings.TrimRight(notificationCfgString(stored, "url"), "/") {
+			return rawURL, ""
+		}
+		token = saved
+	}
+	return rawURL, token
+}
+
 func (s *Server) astrbotUmos(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID    int64  `json:"id"`
@@ -182,17 +316,7 @@ func (s *Server) astrbotUmos(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "bad_request", "请求格式无效", err.Error())
 		return
 	}
-	if req.ID > 0 {
-		if n, err := s.App.DB.GetNotification(req.ID); err == nil {
-			stored := decryptNotificationConfig(s, n.ConfigJSON)
-			if strings.TrimSpace(req.URL) == "" {
-				req.URL = notificationCfgString(stored, "url")
-			}
-			if strings.TrimSpace(req.Token) == "" || strings.HasPrefix(strings.TrimSpace(req.Token), "**") {
-				req.Token = notificationCfgString(stored, "token")
-			}
-		}
-	}
+	req.URL, req.Token = s.resolveAstrBotCredentials(req.ID, req.URL, req.Token)
 	umos, err := s.App.AstrBotUMOs(req.URL, req.Token, req.Proxy)
 	if err != nil {
 		writeError(w, 502, "astrbot_umos_failed", err.Error(), nil)
@@ -201,17 +325,73 @@ func (s *Server) astrbotUmos(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "umos": umos})
 }
 
-func (s *Server) notificationTemplate(w http.ResponseWriter, r *http.Request) {
+func (s *Server) astrbotCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Template string `json:"template"`
+		ID    int64  `json:"id"`
+		URL   string `json:"url"`
+		Token string `json:"token"`
+		Proxy bool   `json:"proxy"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, 400, "bad_request", "请求格式无效", err.Error())
 		return
 	}
-	if err := s.App.DB.SetSetting("notify_template", req.Template); err != nil {
+	req.URL, req.Token = s.resolveAstrBotCredentials(req.ID, req.URL, req.Token)
+	bots, err := s.App.AstrBotCheck(req.URL, req.Token, req.Proxy)
+	if err != nil {
+		writeError(w, 502, "astrbot_check_failed", err.Error(), nil)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "bot_ids": bots})
+}
+
+func (s *Server) notificationTemplate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Template *string `json:"template"`
+		Style    *string `json:"style"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, 400, "bad_request", "请求格式无效", err.Error())
+		return
+	}
+	if req.Style == nil && req.Template == nil {
+		writeError(w, 400, "invalid", "请指定风格或模板", nil)
+		return
+	}
+	if req.Style != nil && !service.ValidNotificationStyle(*req.Style) {
+		writeError(w, 400, "invalid", "未知通知风格", nil)
+		return
+	}
+	var err error
+	switch {
+	case req.Style == nil:
+		err = s.App.DB.SetSetting("notify_template", *req.Template)
+	case req.Template == nil:
+		err = s.App.DB.SetSetting("notify_style", *req.Style)
+	default:
+		err = s.App.DB.SaveNotificationPreferences(*req.Style, *req.Template)
+	}
+	if err != nil {
 		writeError(w, 500, "db_error", err.Error(), nil)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) notificationPreview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Style    string `json:"style"`
+		Template string `json:"template"`
+		Event    string `json:"event"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, 400, "bad_request", "请求格式无效", nil)
+		return
+	}
+	messages, err := service.NotificationPreview(req.Style, req.Template, req.Event)
+	if err != nil {
+		writeError(w, 400, "invalid", err.Error(), nil)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"messages": messages})
 }

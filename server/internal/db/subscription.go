@@ -140,8 +140,8 @@ func (db *DB) GetSubscription(id int64) (*model.Subscription, error) {
 
 func (db *DB) ListSubscriptions() ([]model.Subscription, error) {
 	rows, err := db.SQL.Query(`SELECT s.id,s.anime_id,s.title,s.mode,s.source_id,s.backup_source_ids_json,s.params_json,s.downloader_id,s.tags_json,s.filters_json,s.save_template,s.movie_root,s.backfill_policy,s.enabled,s.notify_enabled,s.created_at,s.status_changed_at,
-		COALESCE(a.title,''),COALESCE(a.title_cn,''),COALESCE(a.status,''),COALESCE(a.weekday_jst,-1),COALESCE(a.total_episodes,0)
-		FROM subscriptions s LEFT JOIN anime a ON a.id=s.anime_id ORDER BY s.id DESC`)
+		COALESCE(a.title,''),COALESCE(a.title_cn,''),CASE WHEN ar.subscription_id IS NOT NULL THEN 'archived' ELSE COALESCE(a.status,'') END,COALESCE(a.weekday_jst,-1),COALESCE(a.total_episodes,0)
+		FROM subscriptions s LEFT JOIN anime a ON a.id=s.anime_id LEFT JOIN subscription_archives ar ON ar.subscription_id=s.id ORDER BY s.id DESC`)
 	if err != nil {
 		return nil, err
 	}

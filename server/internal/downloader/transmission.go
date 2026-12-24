@@ -42,7 +42,7 @@ type trResponse struct {
 }
 
 func (t *Transmission) rawRPC(ctx context.Context, method string, args any) (*trResponse, error) {
-	payload, _ := json.Marshal(map[string]any{"method": method, "arguments": args, "jsonrpc": "2.0", "id": 1})
+	payload, _ := json.Marshal(map[string]any{"method": method, "arguments": args, "tag": 1})
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "POST", t.base, bytes.NewReader(payload))
 		if err != nil {
@@ -88,13 +88,6 @@ func (t *Transmission) rpc(ctx context.Context, method string, args any) (*trRes
 		return nil, err
 	}
 	if resp.Error != nil && resp.Error.Message != "" {
-		// 4.1+ may require snake_case method names. Retry with the other form.
-		alt := strings.ReplaceAll(method, "-", "_")
-		if alt != method {
-			if r2, err2 := t.rawRPC(ctx, alt, args); err2 == nil && (r2.Error == nil || r2.Error.Message == "") {
-				return r2, nil
-			}
-		}
 		return nil, fmt.Errorf("Transmission 错误: %s", resp.Error.Message)
 	}
 	if resp.Result != "" && resp.Result != "success" {
@@ -141,17 +134,17 @@ func (t *Transmission) Exists(ctx context.Context, infoHash string) (bool, error
 func (t *Transmission) AddTorrent(ctx context.Context, data []byte, opt AddOptions) (string, error) {
 	args := map[string]any{
 		"metainfo":     base64.StdEncoding.EncodeToString(data),
-		"download_dir": opt.SavePath,
+		"download-dir": opt.SavePath,
 		"paused":       opt.Paused,
 	}
 	if len(opt.Tags) > 0 {
 		args["labels"] = opt.Tags
 	}
 	if len(opt.FilesWanted) > 0 {
-		args["files_wanted"] = opt.FilesWanted
+		args["files-wanted"] = opt.FilesWanted
 	}
-	if opt.FirstPriority {
-		args["priority-high"] = true
+	if len(opt.FilesUnwanted) > 0 {
+		args["files-unwanted"] = opt.FilesUnwanted
 	}
 	resp, err := t.rpc(ctx, "torrent-add", args)
 	if err != nil {
@@ -174,7 +167,7 @@ func (t *Transmission) AddTorrent(ctx context.Context, data []byte, opt AddOptio
 	if out.TorrentAdded != nil {
 		return fmt.Sprintf("%d", out.TorrentAdded.ID), nil
 	}
-	return opt.InfoHash, nil
+	return "", fmt.Errorf("Transmission 未返回新增或重复任务信息")
 }
 
 func (t *Transmission) Status(ctx context.Context, remoteID, infoHash string) (*TaskStatus, error) {
@@ -209,7 +202,7 @@ func (t *Transmission) Status(ctx context.Context, remoteID, infoHash string) (*
 	}
 	tor := args.Torrents[0]
 	path := strings.TrimRight(tor.DownloadDir, "/") + "/" + tor.Name
-	return &TaskStatus{Completed: tor.PercentDone >= 0.999, Progress: tor.PercentDone, Name: tor.Name, ContentPath: path, DownloadDir: tor.DownloadDir, Error: tor.ErrorString}, nil
+	return &TaskStatus{Completed: tor.PercentDone >= 1, Progress: tor.PercentDone, Name: tor.Name, ContentPath: path, DownloadDir: tor.DownloadDir, Error: tor.ErrorString}, nil
 }
 
 func (t *Transmission) RemoveTask(ctx context.Context, remoteID, infoHash string, deleteFiles bool) error {

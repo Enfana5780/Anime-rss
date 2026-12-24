@@ -96,6 +96,15 @@ func NewBangumi(apiBase string, client *httpclient.Client, dbh *db.DB, log *util
 }
 
 func (b *Bangumi) Subject(ctx context.Context, id int64, force bool) (*Subject, error) {
+	return b.subject(ctx, id, force, true)
+}
+
+// ConfirmSubject must not make an irreversible decision using stale fallback data.
+func (b *Bangumi) ConfirmSubject(ctx context.Context, id int64) (*Subject, error) {
+	return b.subject(ctx, id, true, false)
+}
+
+func (b *Bangumi) subject(ctx context.Context, id int64, force, allowStale bool) (*Subject, error) {
 	key := strconv.FormatInt(id, 10)
 	if !force {
 		if payload, fetchedAt, _, ttl, ok := b.DB.CacheGet("bangumi", "subject:"+key); ok {
@@ -115,6 +124,9 @@ func (b *Bangumi) Subject(ctx context.Context, id int64, force bool) (*Subject, 
 	}
 	resp, err := b.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "bangumi", ProxyMode: b.ProxyMode, Headers: headers, Timeout: 20 * time.Second})
 	if err != nil {
+		if !allowStale {
+			return nil, err
+		}
 		// Stale cache is preferable to an empty detail page.
 		if payload, _, _, _, ok := b.DB.CacheGet("bangumi", "subject:"+key); ok {
 			var s Subject

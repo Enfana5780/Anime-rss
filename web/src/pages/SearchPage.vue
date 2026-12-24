@@ -118,21 +118,28 @@ const langText = { simplified: '简体', traditional: '繁体', bilingual: '双�
 const activeGroup = computed(() => groups.value.find((g) => g.key === activeKey.value) || groups.value[0])
 const filteredItems = computed(() => activeGroup.value?.items || [])
 
+let searchSequence = 0
+let previousKeyword = ''
 async function search() {
   const q = keyword.value.trim()
   if (!q) return
+  const seq = ++searchSequence
   loading.value = true
+  groups.value = []
   selectedRows.value = []
   try {
     const res = await api.post('/search', { type: 'mikan', keyword: q })
+    if (seq !== searchSequence) return
     groups.value = res.groups || []
     activeKey.value = groups.value[0]?.key || ''
-    if (!saveTitle.value || saveTitle.value === route.query.keyword) saveTitle.value = q
+    if (!saveTitle.value || saveTitle.value === previousKeyword) saveTitle.value = q
+    previousKeyword = q
     router.replace({ path: '/search', query: { keyword: q } })
   } catch (e) {
+    if (seq !== searchSequence) return
     ElMessage.error(e.message)
     groups.value = []
-  } finally { loading.value = false }
+  } finally { if (seq === searchSequence) loading.value = false }
 }
 
 async function pushSelected() {
@@ -140,7 +147,7 @@ async function pushSelected() {
 }
 
 async function pushItems(list) {
-  if (!list.length) return
+  if (!list.length || pushingId.value) return
   pushingId.value = list[0].id
   try {
     const res = await api.post('/push', {
@@ -165,6 +172,8 @@ async function pushItems(list) {
     ElMessage.error(e.message)
   } finally { pushingId.value = 0 }
 }
+
+watch(activeKey, () => { selectedRows.value = [] })
 
 watch(() => route.query.keyword, (v) => {
   const q = String(v || '').trim()

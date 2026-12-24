@@ -175,6 +175,7 @@ func (q *QBittorrent) AddTorrent(ctx context.Context, data []byte, opt AddOption
 	}
 	if opt.Paused || (len(opt.FilesWanted) > 0 && opt.InfoHash != "") {
 		_ = mw.WriteField("paused", "true")
+		_ = mw.WriteField("stopped", "true")
 	}
 	if opt.FirstPriority {
 		_ = mw.WriteField("firstLastPiecePrio", "true")
@@ -193,14 +194,14 @@ func (q *QBittorrent) AddTorrent(ctx context.Context, data []byte, opt AddOption
 		return "", fmt.Errorf("qBittorrent 拒绝种子: %s", strings.TrimSpace(string(body)))
 	}
 	if len(opt.FilesWanted) > 0 && opt.InfoHash != "" {
-		if err := q.setFilePriorities(ctx, opt.InfoHash, opt.FilesWanted); err != nil {
+		if err := q.setFilePriorities(ctx, opt.InfoHash, opt.FilesWanted, opt.Paused); err != nil {
 			return "", err
 		}
 	}
 	return opt.InfoHash, nil
 }
 
-func (q *QBittorrent) setFilePriorities(ctx context.Context, hash string, wanted []int) error {
+func (q *QBittorrent) setFilePriorities(ctx context.Context, hash string, wanted []int, paused bool) error {
 	resp, err := q.do(ctx, "GET", "/api/v2/torrents/files?hash="+url.QueryEscape(hash), nil, "")
 	if err != nil {
 		return err
@@ -220,24 +221,50 @@ func (q *QBittorrent) setFilePriorities(ctx context.Context, hash string, wanted
 	for _, i := range wanted {
 		want[i] = true
 	}
+	groups := [2][]string{}
 	for _, f := range files {
-		priority := "0"
+		priority := 0
 		if want[f.Index] {
-			priority = "1"
+			priority = 1
 		}
-		form := url.Values{"hash": {hash}, "id": {fmt.Sprintf("%d", f.Index)}, "priority": {priority}}
+		groups[priority] = append(groups[priority], fmt.Sprint(f.Index))
+	}
+	if len(groups[1]) != len(want) {
+		return fmt.Errorf("下载器的文件列表与所选文件不符，未启动任务")
+	}
+	for priority, ids := range groups {
+		if len(ids) == 0 {
+			continue
+		}
+		form := url.Values{"hash": {hash}, "id": {strings.Join(ids, "|")}, "priority": {fmt.Sprint(priority)}}
 		r, err := q.do(ctx, "POST", "/api/v2/torrents/filePrio", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
 		if err != nil {
 			return err
 		}
 		_ = r.Body.Close()
+		if r.StatusCode/100 != 2 {
+			return fmt.Errorf("qBittorrent 设置文件优先级失败 (%d)，未启动任务", r.StatusCode)
+		}
+	}
+	if paused {
+		return nil
 	}
 	form := url.Values{"hashes": {hash}}
-	r, err := q.do(ctx, "POST", "/api/v2/torrents/resume", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
-	if err == nil {
+	for _, method := range []string{"start", "resume"} {
+		r, err := q.do(ctx, "POST", "/api/v2/torrents/"+method, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+		if err != nil {
+			return err
+		}
 		_ = r.Body.Close()
+		if r.StatusCode/100 == 2 {
+			return nil
+		}
+		if method == "start" && (r.StatusCode == 404 || r.StatusCode == 405) {
+			continue
+		}
+		return fmt.Errorf("qBittorrent 启动任务失败 (%d)", r.StatusCode)
 	}
-	return err
+	return fmt.Errorf("qBittorrent 不支持启动任务")
 }
 
 type qbTorrent struct {
@@ -279,7 +306,7 @@ func (q *QBittorrent) Status(ctx context.Context, remoteID, infoHash string) (*T
 	if path == "" && t.SavePath != "" {
 		path = strings.TrimRight(t.SavePath, "/") + "/" + t.Name
 	}
-	return &TaskStatus{Completed: t.Progress >= 0.999, Progress: t.Progress, Name: t.Name, ContentPath: path, DownloadDir: t.SavePath, State: t.State}, nil
+	return &TaskStatus{Completed: t.Progress >= 1 && t.State != "missingFiles" && t.State != "error", Progress: t.Progress, Name: t.Name, ContentPath: path, DownloadDir: t.SavePath, State: t.State}, nil
 }
 
 func (q *QBittorrent) RemoveTask(ctx context.Context, remoteID, infoHash string, deleteFiles bool) error {

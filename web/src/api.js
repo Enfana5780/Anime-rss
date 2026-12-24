@@ -10,7 +10,10 @@ async function request(path, options = {}) {
   const res = await fetch(BASE + path, opts)
   const text = await res.text()
   let data = null
-  try { data = text ? JSON.parse(text) : null } catch { data = text }
+  try { data = text ? JSON.parse(text) : null } catch {
+    if (res.ok) throw new Error('接口未返回有效数据，请检查登录状态并刷新页面')
+    data = text
+  }
   if (!res.ok) {
     const err = new Error(data?.message || data?.error || `请求失败 (${res.status})`)
     err.status = res.status
@@ -27,12 +30,16 @@ export const api = {
   del: (p) => request(p, { method: 'DELETE' }),
 }
 
+const beijing = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+
 export function formatTime(value) {
   if (!value) return '—'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return value
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return beijing.format(d)
 }
 
 export function formatSize(bytes) {

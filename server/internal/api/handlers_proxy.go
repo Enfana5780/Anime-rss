@@ -219,5 +219,6 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		list[i].Config = maskNotificationConfig(s, list[i].ConfigJSON)
 	}
-	writeJSON(w, 200, map[string]any{"items": list})
+	style, template := s.App.DB.NotificationPreferences()
+	writeJSON(w, 200, map[string]any{"items": list, "template": template, "style": style})
 }

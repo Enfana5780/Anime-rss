@@ -39,9 +39,20 @@ func (a *App) checkCompletions() {
 		return
 	}
 	defer a.completionMu.Unlock()
-	records, err := a.DB.ListSentRecords(200)
+	const batchSize = 200
+	records, err := a.DB.ListSentRecordsBefore(batchSize, a.completionBefore)
 	if err != nil {
 		return
+	}
+	if len(records) == 0 && a.completionBefore != 0 {
+		records, err = a.DB.ListSentRecordsBefore(batchSize, 0)
+		if err != nil {
+			return
+		}
+	}
+	a.completionBefore = 0
+	if len(records) == batchSize {
+		a.completionBefore = records[len(records)-1].ID
 	}
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
@@ -82,15 +93,20 @@ func (a *App) checkCompletionRecord(rec model.DownloadRecord) {
 	if !st.Completed {
 		return
 	}
-	_ = a.DB.MarkDownloadCompleted(rec.ID, st.ContentPath)
+	st.ContentPath = mapMount(st.ContentPath, dl.SaveRoot, a.DB.GetSetting("save_root"))
+	if err := a.DB.MarkDownloadCompleted(rec.ID, st.ContentPath); err != nil {
+		return
+	}
 	updated, err := a.DB.GetDownloadRecord(rec.ID)
 	if err != nil {
 		return
 	}
-	if updated.AnimeID != nil {
-		a.checkAnimeCompletion(*updated.AnimeID)
-	}
-	go a.processCompleted(updated, st)
+	go func() {
+		a.processCompleted(updated, st)
+		if updated.AnimeID != nil {
+			a.checkAnimeCompletion(*updated.AnimeID)
+		}
+	}()
 }
 
 func (a *App) dispatchPending() {
@@ -116,6 +132,14 @@ func (a *App) dispatchPending() {
 			anime, _ = a.DB.GetAnime(*rec.AnimeID)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		if sub != nil {
+			if !sub.Enabled || sub.AnimeStatus == "archived" {
+				cancel()
+				continue
+			}
+			adjusted := applyEpisodeOffset(*item, sub.Filters)
+			item = &adjusted
+		}
 		_, err = a.pushOneWith(ctx, sub, anime, item, rec.DownloaderID, "")
 		cancel()
 		if err != nil {
@@ -164,12 +188,14 @@ func (a *App) processCompleted(rec *model.DownloadRecord, st *downloader.TaskSta
 	}
 	_ = a.DB.SetPostprocessStatus(rec.ID, statusText, errorText)
 	if rec.DownloaderID != nil {
-		if dl, err := a.DB.GetDownloader(*rec.DownloaderID); err == nil && dl.AutoDeleteCompleted {
+		if dl, err := a.DB.GetDownloader(*rec.DownloaderID); err == nil && dl.AutoDeleteCompleted && statusText != "failed" {
 			password, _ := a.Cipher.Decrypt(dl.PasswordEnc)
 			adapter := downloader.New(dl.Kind, dl.URL, dl.Username, password, 20*time.Second)
 			if sa, ok := adapter.(downloader.StatusAdapter); ok {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				_ = sa.RemoveTask(ctx, rec.RemoteID, rec.InfoHash, false)
+				if err := sa.RemoveTask(ctx, rec.RemoteID, rec.InfoHash, false); err != nil {
+					_ = a.DB.SetPostprocessStatus(rec.ID, "failed", "清理下载器任务失败："+err.Error())
+				}
 				cancel()
 			}
 		}
@@ -190,6 +216,15 @@ func (a *App) processCompleted(rec *model.DownloadRecord, st *downloader.TaskSta
 	}
 	if sub != nil && title == "" {
 		title = sub.Title
+	}
+	if title == "" {
+		title = st.Name
+	}
+	if title == "" && item != nil {
+		title = item.RawTitle
+	}
+	if title == "" {
+		title = filepath.Base(rec.SavePath)
 	}
 	if item != nil {
 		p := titleparser.Parse(item.RawTitle)
@@ -244,6 +279,9 @@ func (a *App) renameCompleted(rec *model.DownloadRecord, st *downloader.TaskStat
 	path := st.ContentPath
 	if path == "" {
 		return nil
+	}
+	if rec.SavePath != "" && !withinDownload(path, rec.SavePath) {
+		return fmt.Errorf("未找到下载文件，或路径超出本次保存目录，已跳过重命名")
 	}
 	info, err := os.Stat(path)
 	if err != nil {

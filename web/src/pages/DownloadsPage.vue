@@ -24,6 +24,9 @@
           <template #default="{ row }">
             <div>{{ row.anime_title || '—' }} <span v-if="row.episode" class="muted">第 {{ row.episode }} 集</span></div>
             <div class="small muted">{{ row.reason || row.raw_title }}</div>
+            <div v-if="row.status === 'pending' && row.not_before" class="small muted">最早推送 {{ formatTime(row.not_before) }}</div>
+            <div v-if="row.status === 'completed' && row.completed_at" class="small muted">完成于 {{ formatTime(row.completed_at) }}</div>
+            <div v-if="row.postprocess_status === 'failed'" class="small wrap" style="color:var(--el-color-danger)">后处理失败，{{ row.postprocess_error }}</div>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="70">
@@ -49,7 +52,7 @@
       <el-empty v-else description="暂无下载记录" :image-size="80" />
     </div>
 
-    <el-dialog v-model="importVisible" title="合集导入" width="820px">
+    <el-dialog v-model="importVisible" destroy-on-close title="合集导入" width="820px">
       <el-form label-width="88px">
         <el-form-item label="种子文件">
           <el-upload :auto-upload="false" :limit="1" accept=".torrent" :on-change="onTorrentFile" :on-remove="resetTorrent">
@@ -75,7 +78,7 @@
           <strong>{{ torrentInfo.name }}</strong>
           <span class="small muted">{{ torrentInfo.files?.length }} 个文件 · {{ formatSize(torrentInfo.total) }}</span>
           <div class="spacer" />
-          <el-checkbox v-model="allFiles" @change="toggleAll">全选</el-checkbox>
+          <span class="small muted">已选 {{ importSelected.length }} 个文件</span>
         </div>
         <el-table ref="importTable" :data="torrentInfo.files" size="small" max-height="300" row-key="index" @selection-change="importSelected = $event">
           <el-table-column type="selection" width="42" />
@@ -86,14 +89,14 @@
       <el-empty v-else description="选择种子后预览文件" :image-size="60" />
       <template #footer>
         <el-button @click="importVisible = false">取消</el-button>
-        <el-button type="primary" :loading="importing" :disabled="!torrentFile || !torrentInfo" @click="pushImport">推送选中文件</el-button>
+        <el-button type="primary" :loading="importing" :disabled="!torrentFile || !torrentInfo || !importSelected.length" @click="pushImport">推送选中文件</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, downloadStatusText, formatSize, formatTime } from '../api'
 import { store } from '../store'
@@ -109,7 +112,7 @@ const importTitle = ref('')
 const importAnime = ref(null)
 const importDownloader = ref(null)
 const importSelected = ref([])
-const allFiles = ref(true)
+let inspectSequence = 0
 const importing = ref(false)
 const subscriptionOptions = ref([])
 const importTable = ref()
@@ -117,17 +120,22 @@ const importTable = ref()
 function statusType(s) {
   return { sent: 'success', completed: 'success', failed: 'danger', duplicate: 'info', skipped: 'info', pending: 'warning' }[s] || ''
 }
+let listSequence = 0
 async function load() {
+  const seq = ++listSequence
   loading.value = true
   try {
     const q = new URLSearchParams()
     if (status.value) q.set('status', status.value)
     if (downloader.value) q.set('downloader', downloader.value)
-    list.value = await api.get(`/downloads?${q}`)
-  } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
+    const result = await api.get(`/downloads?${q}`)
+    if (seq === listSequence) list.value = result || []
+  } catch (e) { if (seq === listSequence) ElMessage.error(e.message) } finally { if (seq === listSequence) loading.value = false }
 }
 async function openImport() {
   importVisible.value = true
+  importAnime.value = null
+  importDownloader.value = null
   resetTorrent()
   try {
     const list = await api.get('/subscriptions')
@@ -139,25 +147,27 @@ function resetTorrent() {
   torrentInfo.value = null
   importSelected.value = []
   importTitle.value = ''
-  allFiles.value = true
+  inspectSequence++
 }
 async function onTorrentFile(uploadFile) {
+  resetTorrent()
+  const sequence = inspectSequence
   torrentFile.value = uploadFile.raw
   const fd = new FormData()
   fd.append('torrent', uploadFile.raw)
   try {
-    torrentInfo.value = await api.post('/torrents/inspect', fd)
-    importTitle.value = torrentInfo.value.name || ''
-    allFiles.value = true
-  } catch (e) { ElMessage.error(e.message); torrentInfo.value = null }
-}
-function toggleAll(v) {
-  if (!importTable.value) return
-  if (v) importTable.value.toggleAllSelection()
-  else importTable.value.clearSelection()
+    const info = await api.post('/torrents/inspect', fd)
+    if (sequence !== inspectSequence) return
+    torrentInfo.value = info
+    importTitle.value = info.name || ''
+    await nextTick()
+    if (sequence === inspectSequence) importTable.value?.toggleAllSelection()
+  } catch (e) {
+    if (sequence === inspectSequence) ElMessage.error(e.message)
+  }
 }
 async function pushImport() {
-  if (!torrentFile.value || !torrentInfo.value) return
+  if (importing.value || !torrentFile.value || !torrentInfo.value || !importSelected.value.length) return
   importing.value = true
   try {
     const fd = new FormData()
@@ -165,7 +175,7 @@ async function pushImport() {
     fd.append('title', importTitle.value || torrentInfo.value.name || '')
     if (importAnime.value) fd.append('anime_id', String(importAnime.value))
     if (importDownloader.value) fd.append('downloader_id', String(importDownloader.value))
-    const indices = importSelected.value.length ? importSelected.value.map((x) => x.index) : torrentInfo.value.files.map((x) => x.index)
+    const indices = importSelected.value.map((x) => x.index)
     fd.append('files', JSON.stringify(indices))
     await api.post('/torrents/push', fd)
     ElMessage.success('合集已推送')

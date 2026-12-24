@@ -9,75 +9,12 @@ import (
 )
 
 func (a *App) updateLifecycle() {
-	list, err := a.DB.ListAllAnime()
+	ids, err := a.DB.FinalCandidates()
 	if err != nil {
 		return
 	}
-	subs, _ := a.DB.ListSubscriptions()
-	for _, an := range list {
-		if an.Status == "archived" {
-			continue
-		}
-		var maxMissed int
-		var latestDownload time.Time
-		var lastCheck time.Time
-		for _, s := range subs {
-			if s.AnimeID == nil || *s.AnimeID != an.ID {
-				continue
-			}
-			if s.Enabled && an.TotalEpisodes > 0 && len(a.DB.DownloadedEpisodes(s.ID)) >= an.TotalEpisodes {
-				a.checkAnimeCompletion(an.ID)
-			}
-			if s.Schedule != nil {
-				if s.Schedule.MissedWeeks > maxMissed {
-					maxMissed = s.Schedule.MissedWeeks
-				}
-				if t, err := util.ParseTime(s.Schedule.LastOKAt); err == nil && t.After(lastCheck) {
-					lastCheck = t
-				}
-			}
-			if t, err := util.ParseTime(s.LastDownloadAt); err == nil && t.After(latestDownload) {
-				latestDownload = t
-			}
-		}
-		now := time.Now().In(util.CST)
-		if an.Status == "finished" {
-			if t, err := util.ParseTime(an.UpdatedAt); err == nil && now.Sub(t) > 14*24*time.Hour {
-				_ = a.DB.UpdateAnimeStatus(an.ID, "archived")
-			}
-			continue
-		}
-		end, _ := util.ParseTime(an.EndDate)
-		ended := !end.IsZero() && end.Before(now)
-		if ended {
-			downloaded := map[int]bool{}
-			for _, s := range subs {
-				if s.AnimeID != nil && *s.AnimeID == an.ID {
-					for ep := range a.DB.DownloadedEpisodes(s.ID) {
-						downloaded[ep] = true
-					}
-				}
-			}
-			if an.TotalEpisodes == 0 || len(downloaded) >= an.TotalEpisodes || (!latestDownload.IsZero() && now.Sub(latestDownload) > 21*24*time.Hour) || (latestDownload.IsZero() && !lastCheck.IsZero() && now.Sub(lastCheck) > 21*24*time.Hour) {
-				_ = a.DB.UpdateAnimeStatus(an.ID, "finished")
-				for _, sub := range subs {
-					if sub.AnimeID != nil && *sub.AnimeID == an.ID {
-						go a.notifySubscription(&sub, &an, "finished", "番组已完结")
-						if a.DB.Settings().AutoMigrateFinished {
-							go a.migrateFinished(&sub, &an)
-						}
-					}
-				}
-				continue
-			}
-		}
-		if maxMissed >= a.DB.Settings().HiatusWeeks {
-			if an.Status != "hiatus" {
-				_ = a.DB.UpdateAnimeStatus(an.ID, "hiatus")
-			}
-		} else if an.Status == "hiatus" && maxMissed == 0 {
-			_ = a.DB.UpdateAnimeStatus(an.ID, "airing")
-		}
+	for _, id := range ids {
+		a.checkAnimeCompletion(id)
 	}
 }
 
@@ -89,7 +26,7 @@ func (a *App) checkFish() {
 	now := time.Now().In(util.CST)
 	for i := range list {
 		sub := list[i]
-		if !sub.Enabled || sub.AnimeID == nil {
+		if !sub.Enabled || sub.AnimeID == nil || sub.AnimeStatus == "archived" || sub.AnimeStatus == "finished" {
 			continue
 		}
 		anime, err := a.DB.GetAnime(*sub.AnimeID)
@@ -131,7 +68,7 @@ func (a *App) refreshSubscriptionsMetadata() {
 	}
 	seen := map[int64]bool{}
 	for _, sub := range list {
-		if sub.AnimeID == nil || seen[*sub.AnimeID] {
+		if !sub.Enabled || sub.AnimeID == nil || seen[*sub.AnimeID] {
 			continue
 		}
 		seen[*sub.AnimeID] = true
@@ -139,23 +76,29 @@ func (a *App) refreshSubscriptionsMetadata() {
 		if err != nil || anime.BGMSubjectID == 0 {
 			continue
 		}
-		if anime.Status == "archived" {
+		if anime.Status == "archived" || anime.Status == "finished" || anime.TotalEpisodes > 0 {
 			continue
 		}
 		if anime.MetadataFetchedAt != "" {
-			if t, err := util.ParseTime(anime.MetadataFetchedAt); err == nil && time.Since(t) < 12*time.Hour {
+			if t, err := util.ParseTime(anime.MetadataFetchedAt); err == nil && time.Since(t) < 7*24*time.Hour {
 				continue
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		subject, err := a.Bangumi.Subject(ctx, anime.BGMSubjectID, true)
+		subject, err := a.Bangumi.ConfirmSubject(ctx, anime.BGMSubjectID)
 		cancel()
 		if err != nil {
 			continue
 		}
+		anime, err = a.DB.GetAnime(anime.ID)
+		if err != nil || anime.TotalEpisodes > 0 || anime.Status == "archived" {
+			continue
+		}
 		oldTotal := anime.TotalEpisodes
 		a.applySubject(anime, subject)
-		_ = a.DB.UpdateAnime(anime)
+		if a.DB.UpdateAnime(anime) == nil && anime.TotalEpisodes > 0 {
+			a.checkAnimeCompletion(anime.ID)
+		}
 		if oldTotal != anime.TotalEpisodes && a.Log != nil {
 			a.Log.Infof("anime %d total episodes %d -> %d", anime.ID, oldTotal, anime.TotalEpisodes)
 		}

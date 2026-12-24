@@ -45,24 +45,29 @@ type App struct {
 	coverHTTP *http.Client
 	coverSem  chan struct{}
 
-	cacheMu   sync.Mutex
-	weekCache map[string]weekCacheEntry
+	feedMu       sync.Mutex
+	feeds        map[string]*feedEntry
+	noticePicker linePicker
+	archiveMu    sync.Mutex
+	cacheMu      sync.Mutex
+	weekCache    map[string]weekCacheEntry
 
 	checkMu  sync.Mutex
 	checking map[int64]bool
 	pending  map[int64]bool
 
-	stopCh          chan struct{}
-	stopOnce        sync.Once
-	completionMu    sync.Mutex
-	downloaderErrMu sync.Mutex
-	downloaderErrAt map[int64]time.Time
-	metaMu          sync.Mutex
-	metaPending     map[int64]bool
-	searchMu        sync.Mutex
-	searchCache     map[string]searchCacheEntry
-	localMu         sync.Mutex
-	localCache      map[int64]localCacheEntry
+	stopCh           chan struct{}
+	stopOnce         sync.Once
+	completionMu     sync.Mutex
+	completionBefore int64
+	downloaderErrMu  sync.Mutex
+	downloaderErrAt  map[int64]time.Time
+	metaMu           sync.Mutex
+	metaPending      map[int64]bool
+	searchMu         sync.Mutex
+	searchCache      map[string]searchCacheEntry
+	localMu          sync.Mutex
+	localCache       map[int64]localCacheEntry
 }
 
 type weekCacheEntry struct {
@@ -132,12 +137,14 @@ func New(cfg Config, log *util.Logger) (*App, error) {
 }
 
 func (a *App) StartBackground() {
+	a.repairLearnedWindows(time.Now().In(util.CST))
 	go a.pollLoop()
 	go a.completionLoop()
 	go a.maintenanceLoop()
 	go func() {
 		time.Sleep(5 * time.Second)
 		a.updateLifecycle()
+		a.refreshSubscriptionsMetadata()
 		a.checkFish()
 	}()
 	if a.DB.GetSetting("proxy_enabled") == "true" && a.Proxy.SubscriptionURL() != "" && a.Proxy.BinaryPath() != "" {
@@ -196,23 +203,21 @@ func (a *App) pollLoop() {
 func (a *App) maintenanceLoop() {
 	cleanup := time.NewTicker(24 * time.Hour)
 	health := time.NewTicker(6 * time.Hour)
-	meta := time.NewTicker(12 * time.Hour)
+
 	defer cleanup.Stop()
 	defer health.Stop()
-	defer meta.Stop()
+
 	for {
 		select {
 		case <-a.stopCh:
 			return
 		case <-cleanup.C:
 			a.DB.Cleanup()
-			a.updateLifecycle()
+			a.refreshSubscriptionsMetadata()
 			a.checkFish()
 		case <-health.C:
 			a.updateLifecycle()
 			a.healthCheckAll()
-		case <-meta.C:
-			a.refreshSubscriptionsMetadata()
 		}
 	}
 }
@@ -275,7 +280,7 @@ func (a *App) pollDue() {
 			// A manual check may have run while this task was waiting in the
 			// stagger queue. Do not poll a subscription whose schedule was
 			// already advanced.
-			if latest, err := a.DB.GetSubscription(s.ID); err == nil && latest.Schedule != nil && latest.Schedule.NextPollAt > util.NowString() {
+			if latest, err := a.DB.GetSubscription(s.ID); err != nil || !latest.Enabled || latest.Schedule == nil || latest.Schedule.PauseUntil > util.NowString() || latest.Schedule.NextPollAt > util.NowString() {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -291,6 +296,9 @@ func (a *App) pollDue() {
 func (a *App) healthCheckAll() {
 	list, _ := a.DB.ListSources()
 	for _, src := range list {
+		if last, err := util.ParseTime(src.LastOKAt); err == nil && src.Health == "ok" && time.Since(last) < 6*time.Hour {
+			continue
+		}
 		if !src.Enabled {
 			continue
 		}
@@ -456,7 +464,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.15",
+		"version":       "0.4.18",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",
@@ -560,18 +568,33 @@ func (a *App) ImportBackup(data []byte) error {
 		if err != nil {
 			continue
 		}
-		idMap[in.ID] = newID
-		// in.ID was reset, so map the original ID explicitly.
 		idMap[payload.Anime[i].ID] = newID
 	}
+	downloaderIDs := map[int64]int64{}
+	existingDL, err := a.DB.ListDownloaders()
+	if err != nil {
+		return err
+	}
 	for _, d := range payload.Downloaders {
+		oldID := d.ID
+		for _, prev := range existingDL {
+			if prev.Kind == d.Kind && prev.URL == d.URL && prev.Username == d.Username && prev.Name == d.Name {
+				downloaderIDs[oldID] = prev.ID
+				break
+			}
+		}
+		if downloaderIDs[oldID] != 0 {
+			continue
+		}
 		d.ID = 0
 		d.PasswordEnc = ""
 		d.HasPassword = false
 		d.IsDefault = false
-		if _, err := a.DB.CreateDownloader(&d); err != nil {
-			a.Log.Warnf("backup downloader: %v", err)
+		newID, err := a.DB.CreateDownloader(&d)
+		if err != nil {
+			return fmt.Errorf("导入下载器 %q 失败: %w", d.Name, err)
 		}
+		downloaderIDs[oldID] = newID
 	}
 	for _, src := range payload.Sources {
 		if src.ID == "" {
@@ -596,8 +619,14 @@ func (a *App) ImportBackup(data []byte) error {
 			}
 		}
 		n.CreatedAt = now
-		if n.Enabled {
-			n.Enabled = true
+		if s.DownloaderID != nil {
+			id, ok := downloaderIDs[*s.DownloaderID]
+			if ok {
+				n.DownloaderID = &id
+			} else {
+				n.DownloaderID = nil
+				n.Enabled = false
+			}
 		}
 		n.Filters.EpisodeOffsetAuto = valueOrStr(n.Filters.EpisodeOffsetAuto, "from_one")
 		var anime *model.Anime
@@ -612,6 +641,12 @@ func (a *App) ImportBackup(data []byte) error {
 		if err != nil {
 			a.Log.Warnf("backup subscription %q: %v", s.Title, err)
 			continue
+		}
+		if s.AnimeStatus == "archived" {
+			n.ID = newID
+			if err := a.DB.SetArchived(&n, true, now); err != nil {
+				return err
+			}
 		}
 		if s.Schedule != nil {
 			sch := *s.Schedule

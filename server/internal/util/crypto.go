@@ -21,7 +21,13 @@ type Cipher struct {
 func LoadOrCreateCipher(dataDir string) (*Cipher, error) {
 	path := filepath.Join(dataDir, "secret.key")
 	b, err := os.ReadFile(path)
-	if err == nil && len(b) >= 32 {
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err == nil && len(b) < 32 {
+		return nil, errors.New("secret.key 长度异常，请从备份恢复原密钥")
+	}
+	if err == nil {
 		sum := sha256.Sum256(b)
 		return &Cipher{key: sum[:]}, nil
 	}
@@ -93,8 +99,9 @@ func MaskSecret(s string) string {
 	if s == "" {
 		return ""
 	}
-	if len(s) <= 8 {
+	chars := []rune(s)
+	if len(chars) <= 8 {
 		return "********"
 	}
-	return s[:4] + "****" + s[len(s)-2:]
+	return string(chars[:4]) + "****" + string(chars[len(chars)-2:])
 }

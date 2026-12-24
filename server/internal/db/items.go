@@ -178,8 +178,11 @@ func (db *DB) CreateDownloadRecord(r *model.DownloadRecord) (int64, error) {
 	return res.LastInsertId()
 }
 
-func (db *DB) UpdateDownloadRecord(id int64, status, reason, remoteID, errMsg string) error {
-	_, err := db.SQL.Exec(`UPDATE download_records SET status=?,reason=?,remote_id=?,error=?,updated_at=? WHERE id=?`, status, reason, remoteID, errMsg, util.NowString(), id)
+func (db *DB) UpdateDownloadRecord(rec *model.DownloadRecord) error {
+	// Retrying a failed push may attach the first working downloader.
+	// A later duplicate must never erase a sent or completed record.
+	_, err := db.SQL.Exec("UPDATE download_records SET status=?,reason=?,remote_id=?,error=?,updated_at=?,downloader_id=COALESCE(?,downloader_id),episode=?,savepath=? WHERE id=? AND status NOT IN ('sent','completed')",
+		rec.Status, rec.Reason, rec.RemoteID, rec.Error, util.NowString(), rec.DownloaderID, rec.Episode, rec.SavePath, rec.ID)
 	return err
 }
 
@@ -376,11 +379,11 @@ func (db *DB) ListSPItems(limit int) ([]model.RSSItem, error) {
 	return out, nil
 }
 
-func (db *DB) ListSentRecords(limit int) ([]model.DownloadRecord, error) {
+func (db *DB) ListSentRecordsBefore(limit int, before int64) ([]model.DownloadRecord, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := db.SQL.Query(`SELECT id,subscription_id,anime_id,source_id,infohash,rss_item_id,episode,status,reason,savepath,downloader_id,remote_id,error,created_at,updated_at,completed_at,local_path,postprocess_status,postprocess_error,not_before FROM download_records WHERE status='sent' ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := db.SQL.Query(`SELECT id,subscription_id,anime_id,source_id,infohash,rss_item_id,episode,status,reason,savepath,downloader_id,remote_id,error,created_at,updated_at,completed_at,local_path,postprocess_status,postprocess_error,not_before FROM download_records WHERE status='sent' AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?`, before, before, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +432,7 @@ func (db *DB) ListPendingForDispatch(now string, limit int) ([]model.DownloadRec
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := db.SQL.Query(`SELECT id,subscription_id,anime_id,source_id,infohash,rss_item_id,episode,status,reason,savepath,downloader_id,remote_id,error,created_at,updated_at,completed_at,local_path,postprocess_status,postprocess_error,not_before FROM download_records WHERE status='pending' AND (not_before='' OR not_before<=?) ORDER BY id LIMIT ?`, now, limit)
+	rows, err := db.SQL.Query(`SELECT id,subscription_id,anime_id,source_id,infohash,rss_item_id,episode,status,reason,savepath,downloader_id,remote_id,error,created_at,updated_at,completed_at,local_path,postprocess_status,postprocess_error,not_before FROM download_records WHERE status='pending' AND (subscription_id IS NULL OR subscription_id IN (SELECT s.id FROM subscriptions s LEFT JOIN anime a ON a.id=s.anime_id WHERE s.enabled=1 AND COALESCE(a.status,'')!='archived')) AND (not_before='' OR not_before<=?) ORDER BY id LIMIT ?`, now, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -50,28 +50,34 @@ import AnimeCard from '../components/AnimeCard.vue'
 import AnimeDialog from '../components/AnimeDialog.vue'
 
 const seasons = ['冬', '春', '夏', '秋']
-const now = new Date()
-const currentSeason = ['冬', '春', '夏', '秋'][Math.floor(now.getMonth() / 3)]
-const years = Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i)
-const year = ref(now.getFullYear())
+// Use Beijing's calendar even if the browser is in a different time zone.
+const now = new Date(Date.now() + 8 * 3600_000)
+const currentSeason = ['冬', '春', '夏', '秋'][Math.floor(now.getUTCMonth() / 3)]
+const years = Array.from({ length: 5 }, (_, i) => now.getUTCFullYear() - 2 + i)
+const year = ref(now.getUTCFullYear())
 const season = ref(currentSeason)
 const data = ref({ rows: [] })
 const loading = ref(false)
-const activeDay = ref(now.getDay())
+const activeDay = ref(now.getUTCDay())
 const dialogVisible = ref(false)
 const selectedId = ref(0)
 
 const weekdayRows = computed(() => (data.value.rows || []).filter((r) => r.day <= 6))
 const currentRow = computed(() => (data.value.rows || []).find((r) => r.day === activeDay.value))
 
+let sequence = 0
 async function load(refresh = false) {
+  const request = ++sequence
+  if (!refresh) data.value = { rows: [] }
   loading.value = true
   try {
-    data.value = await api.get(`/season?year=${year.value}&season=${encodeURIComponent(season.value)}${refresh ? '&refresh=1' : ''}`)
+    const result = await api.get(`/season?year=${year.value}&season=${encodeURIComponent(season.value)}${refresh ? '&refresh=1' : ''}`)
+    if (request !== sequence) return
+    data.value = result
     if (!weekdayRows.value.some((r) => r.day === activeDay.value)) activeDay.value = 0
   } catch (e) {
-    ElMessage.error(e.message)
-  } finally { loading.value = false }
+    if (request === sequence) ElMessage.error(e.message)
+  } finally { if (request === sequence) loading.value = false }
 }
 function openAnime(an) {
   selectedId.value = an.id
