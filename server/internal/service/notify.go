@@ -22,21 +22,22 @@ import (
 )
 
 type NotifyData struct {
-	Event          string
-	Emoji          string
-	Action         string
-	Title          string
-	Season         int
-	Episode        float64
-	EpisodeSet     bool
-	Total          int
-	Subgroup       string
-	Text           string
-	Downloader     string
-	Error          string
-	Link           string
-	SubscriptionID *int64
-	message        string // Full rendered body, available to custom Webhook templates.
+	Event            string
+	Emoji            string
+	Action           string
+	Title            string
+	Season           int
+	Episode          float64
+	EpisodeSet       bool
+	Total            int
+	Subgroup         string
+	Text             string
+	Downloader       string
+	Error            string
+	Link             string
+	SubscriptionID   *int64
+	includesDownload bool
+	message          string // Full rendered body, available to custom Webhook templates.
 }
 
 var eventMeta = map[string][2]string{
@@ -44,7 +45,7 @@ var eventMeta = map[string][2]string{
 	"download_completed": {"✅", "下载完成"},
 	"missing":            {"⚠️", "缺集"},
 	"error":              {"❌", "错误"},
-	"finished":           {"🏁", "订阅完结"},
+	"finished":           {"🏁", "本季完结"},
 	"fish":               {"🎣", "摸鱼检测"},
 	"missed_week":        {"⏰", "本周停更"},
 	"hiatus":             {"😴", "疑似停更"},
@@ -52,12 +53,14 @@ var eventMeta = map[string][2]string{
 	"source_switched":    {"🔁", "数据源已切换"},
 }
 
-const defaultNotifyTemplate = "[${emoji}] ${action}\n${title} 第 ${episodeFormat} 集\n${subgroup}\n${text}"
+const legacyNotifyTemplate = "[${emoji}] ${action}\n${title} 第 ${episodeFormat} 集\n${subgroup}\n${text}"
 
 func (a *App) Notify(event string, data NotifyData) {
 	if data.SubscriptionID != nil {
-		if sub, err := a.DB.GetSubscription(*data.SubscriptionID); err == nil && !sub.NotifyEnabled {
-			return
+		if sub, err := a.DB.GetSubscription(*data.SubscriptionID); err == nil {
+			if !sub.NotifyEnabled || ((event == "hiatus" || event == "missed_week" || event == "fish") && (!sub.Enabled || sub.AnimeStatus == "archived")) {
+				return
+			}
 		}
 	}
 	data = withEvent(event, data)
@@ -69,18 +72,18 @@ func (a *App) Notify(event string, data NotifyData) {
 	var defaultText string
 	for i := range notifications {
 		n := notifications[i]
-		if !n.Enabled || !notificationHasEvent(n.Events, event) {
+		if !n.Enabled || (!notificationHasEvent(n.Events, event) && !(data.includesDownload && notificationHasEvent(n.Events, "download_completed"))) {
 			continue
 		}
 		cfg := a.decryptNotificationConfig(n.ConfigJSON)
 		text := defaultText
 		if strings.TrimSpace(n.Template) != "" {
-			text = renderNotify(n.Template, data)
+			text = renderStyled("template", n.Template, "", data)
 		} else if text == "" {
 			text = renderStyled(style, tpl, a.noticePicker.pick(style, event), data)
 			defaultText = text
 		}
-		subject := fmt.Sprintf("%s %s · %s", data.Emoji, data.Action, data.Title)
+		subject := noticeHeadline(data)
 		var lastErr error
 		attempts := n.Retry
 		if attempts > 10 {
@@ -158,7 +161,7 @@ func (a *App) SendNotificationTest(n *model.Notification) error {
 		style, tpl = "template", n.Template
 	}
 	text := renderStyled(style, tpl, a.noticePicker.pick(style, data.Event), data)
-	subject := fmt.Sprintf("%s %s · %s", data.Emoji, data.Action, data.Title)
+	subject := noticeHeadline(data)
 	err := a.sendNotification(n.Channel, cfg, subject, text, data)
 	entry := &model.NotificationLog{NotificationID: n.ID, Event: "test", Title: subject, Success: err == nil}
 	if err != nil {
@@ -501,6 +504,10 @@ func (a *App) sendWebhook(cfg map[string]any, subject, text string, data NotifyD
 	bodyTpl := cfgString(cfg, "body")
 	var payload []byte
 	if bodyTpl == "" {
+		if data.Event == "downloader_error" && data.Title == data.Downloader {
+			data.Title = ""
+		}
+		data.Text, data.Downloader, data.Subgroup, data.Error = "", "", "", ""
 		payload, _ = json.Marshal(map[string]any{"event": data.Event, "title": subject, "text": text, "data": data})
 	} else {
 		isJSON := strings.HasPrefix(bodyTpl, "{") || strings.HasPrefix(bodyTpl, "[")

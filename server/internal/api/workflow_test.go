@@ -38,6 +38,16 @@ func TestApplicationWorkflow(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"bad"}}`, 400)
+	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"proxy"},"mikan":{"archive_fallback":false}}`, 200)
+	meta := call("GET", Prefix+"/metadata-sources", "", 200)
+	if !strings.Contains(meta, `"proxy_mode":"proxy"`) || !strings.Contains(meta, `"archive_fallback":false`) || app.DB.GetSetting("bangumi_proxy_mode") != "proxy" {
+		t.Fatal(meta)
+	}
+	if probe := call("POST", Prefix+"/metadata-sources/bangumi/test", "{}", 200); !strings.Contains(probe, "代理不可用") {
+		t.Fatal(probe)
+	}
+	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"auto"},"mikan":{"archive_fallback":true}}`, 200)
 	if call("GET", UIPrefix+"subscriptions", "", 200) != "ui" {
 		t.Fatal("missing SPA fallback")
 	}
@@ -68,7 +78,7 @@ func TestApplicationWorkflow(t *testing.T) {
 	}
 	call("DELETE", Prefix+"/notifications/1", "", 200)
 	preview := call("POST", Prefix+"/notifications/preview", `{"style":"cat","event":"finished"}`, 200)
-	if !strings.Contains(preview, "番喵") || !strings.Contains(preview, "订阅已归档") {
+	if !strings.Contains(preview, "番喵") || !strings.Contains(preview, "本季完结 · 星空便利店 第 12 集下载完成，已归档") {
 		t.Fatal(preview)
 	}
 	if logs := call("GET", Prefix+"/notifications/logs", "", 200); strings.TrimSpace(logs) != "[]" {

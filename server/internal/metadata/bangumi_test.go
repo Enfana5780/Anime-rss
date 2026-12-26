@@ -38,3 +38,16 @@ func TestNormalizeBGMDate(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestSeasonCountExcludesCreditSequences(t *testing.T) {
+	for _, s := range []Subject{
+		{Eps: 12, TotalEpisodes: 14},
+		{Eps: 14, TotalEpisodes: 14, Infobox: []InfoBox{{Key: "话数", Value: "12"}}},
+		{TotalEpisodes: 12},
+	} {
+		enrichSubject(&s)
+		if s.TotalEpisodes != 12 {
+			t.Fatal(s)
+		}
+	}
+}

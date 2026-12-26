@@ -118,6 +118,7 @@ func (a *App) CreateAnimeFromMikan(ctx context.Context, mikanID int64) (*model.A
 	}
 	an := &model.Anime{
 		MikanBangumiID: mikanID,
+		TotalEpisodes:  page.TotalEpisodes,
 		Kind:           kindFromPlatform("", page.Title),
 		Title:          page.Title,
 		TitleCN:        page.Title,

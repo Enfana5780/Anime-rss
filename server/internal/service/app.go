@@ -48,7 +48,7 @@ type App struct {
 	feedMu       sync.Mutex
 	feeds        map[string]*feedEntry
 	noticePicker linePicker
-	archiveMu    sync.Mutex
+	archiveMu    [32]sync.Mutex // Serialize checks for the same show without blocking unrelated downloads.
 	cacheMu      sync.Mutex
 	weekCache    map[string]weekCacheEntry
 
@@ -129,6 +129,7 @@ func New(cfg Config, log *util.Logger) (*App, error) {
 		apiBase = "https://api.bgm.tv"
 	}
 	app.Bangumi = metadata.NewBangumi(apiBase, client, dbh, log)
+	app.Bangumi.SetConnectionMode(dbh.GetSetting("bangumi_proxy_mode"))
 	if ua := dbh.GetSetting("bangumi_user_agent"); ua != "" {
 		app.Bangumi.SetUserAgent(ua)
 	}
@@ -143,6 +144,7 @@ func (a *App) StartBackground() {
 	go a.maintenanceLoop()
 	go func() {
 		time.Sleep(5 * time.Second)
+		a.repairSeasonCounts()
 		a.updateLifecycle()
 		a.refreshSubscriptionsMetadata()
 		a.checkFish()
@@ -464,7 +466,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.18",
+		"version":       "0.4.21",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",

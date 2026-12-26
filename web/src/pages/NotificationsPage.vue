@@ -56,7 +56,7 @@
               :rows="4" aria-label="全局通知模板" placeholder="留空使用经典模板" />
             <div class="small muted">可用变量 ${emoji} ${action} ${title} ${episodeFormat} ${subgroup} ${text}</div>
           </div>
-          <p class="small muted style-note">保存后，未单独设置模板的渠道会使用此风格。切换风格会保留已保存的自定义模板。</p>
+          <p class="small muted style-note">默认通知仅显示问候语和状态。渠道独立模板优先。切换风格会保留已保存的自定义模板。</p>
         </div>
         <div class="preview-panel">
           <div class="row-gap">
@@ -234,7 +234,7 @@ const channelLabel = {
 }
 const eventLabel = {
   download_started: '开始下载', download_completed: '下载完成', missing: '缺集', error: '错误',
-  finished: '订阅完结', fish: '摸鱼检测', missed_week: '本周停更', hiatus: '疑似停更',
+  finished: '本季完结', fish: '摸鱼检测', missed_week: '本周停更', hiatus: '疑似停更',
   downloader_error: '下载器异常', source_switched: '数据源切换',
 }
 const items = ref([])
@@ -247,7 +247,7 @@ const templateSaving = ref(false)
 const styles = [
   { id: 'cat', icon: '🐾', name: '番喵撒娇', caption: '主人，来追番喵～ · 随机' },
   { id: 'gentle', icon: '🌷', name: '温柔陪伴', caption: '轻声提醒，陪你追番 · 随机' },
-  { id: 'brief', icon: '📋', name: '简洁播报', caption: '只看状态和详情' },
+  { id: 'brief', icon: '📋', name: '简洁播报', caption: '只显示状态、番名和集数' },
   { id: 'template', icon: '✏️', name: '经典 / 自定义', caption: '沿用原模板或自己编辑' },
 ]
 const notifyStyle = ref('template')

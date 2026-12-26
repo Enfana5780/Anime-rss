@@ -248,6 +248,13 @@ func (db *DB) Migrate() error {
 	if err := db.migrateV21(); err != nil {
 		return err
 	}
+	if _, err := db.SQL.Exec("CREATE INDEX IF NOT EXISTS idx_download_subscription_status ON download_records(subscription_id,status,episode)"); err != nil {
+		return err
+	}
+	// Only retire the exact built-in template shipped by older versions.
+	if _, err := db.SQL.Exec("UPDATE settings SET value='' WHERE key='notify_template' AND value=?", "[${emoji}] ${action}\n${title} 第 ${episodeFormat} 集\n${subgroup}\n${text}"); err != nil {
+		return err
+	}
 	return db.seed()
 }
 
@@ -579,7 +586,7 @@ func (db *DB) seed() error {
 		"site_request_interval": "2",
 		"last_health_check":     "",
 		"bangumi_api_base":      "https://api.bgm.tv",
-		"bangumi_user_agent":    "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)",
+		"bangumi_user_agent":    "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)",
 		"geox_url":              "",
 		"postprocess_enabled":   "false",
 		"rename_mode":           "pn",
@@ -593,9 +600,9 @@ func (db *DB) seed() error {
 		"auto_migrate_finished": "false",
 		"auto_replace":          "false",
 		"notify_style":          "template",
-		"notify_template":       "[${emoji}] ${action}\n${title} 第 ${episodeFormat} 集\n${subgroup}\n${text}",
+		"notify_template":       "",
 	}
-	if _, err := db.SQL.Exec("UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value=?", defaults["bangumi_user_agent"], "AnimeRSS/0.4.17 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
+	if _, err := db.SQL.Exec("UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value IN (?,?,?,?)", defaults["bangumi_user_agent"], "AnimeRSS/0.4.20 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.19 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.17 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
 		return err
 	}
 	for k, v := range defaults {

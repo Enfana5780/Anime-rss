@@ -2,7 +2,7 @@
   <div>
     <div class="tab-toolbar">
       <el-button :loading="loading" @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
-      <el-button type="primary" :loading="saving" @click="saveAll">保存修改</el-button>
+      <el-button type="primary" :loading="saving" @click="tab === 'metadata' ? saveMetadata() : saveAll()">保存修改</el-button>
     </div>
 
     <el-tabs v-model="tab">
@@ -73,6 +73,18 @@
             <el-form-item label="Bangumi API">
               <el-input v-model="metadata.bangumi.base_url" />
             </el-form-item>
+            <el-form-item label="Bangumi 连接">
+              <el-select v-model="metadata.bangumi.proxy_mode">
+                <el-option label="自动" value="auto" />
+                <el-option label="不使用内置代理" value="direct" />
+                <el-option label="仅使用内置代理" value="proxy" />
+              </el-select>
+              <div class="small muted" style="margin-top:4px">内置代理{{ metadata.bangumi.proxy_available ? '已启动' : '未启动' }}。自动模式访问官方站点时优先使用运行中的内置代理，连接失败后尝试直连。</div>
+            </el-form-item>
+            <el-form-item label="蜜柑复核">
+              <el-switch v-model="metadata.mikan.archive_fallback" />
+              <div class="small muted">Bangumi 官方站点连接失败时，允许用默认蜜柑源的实时详情页复核。条目和总集数必须匹配，末集下载完成后才会归档。</div>
+            </el-form-item>
             <el-form-item label="User-Agent">
               <el-input v-model="metadata.bangumi.user_agent" />
               <div class="small muted" style="margin-top:4px">Bangumi 要求自定义 User-Agent，并按 2 秒间隔缓存请求。</div>
@@ -84,7 +96,8 @@
               <el-alert type="info" :closable="false" show-icon :title="metadata.tmdb?.notice || 'TMDB 支持暂未启用'" />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" :loading="saving" @click="saveMetadata">保存信息源</el-button>
+              <el-button type="primary" :loading="saving" @click="saveMetadata()">保存信息源</el-button>
+              <el-button :loading="saving" @click="saveMetadata(true)">保存并测试 Bangumi</el-button>
             </el-form-item>
           </el-form>
         </div>
@@ -112,7 +125,7 @@ const saving = ref(false)
 const testing = ref('')
 const sources = ref([])
 const searchSources = ref([])
-const metadata = reactive({ bangumi: { base_url: '', user_agent: '' }, tmdb: {}, priority: '' })
+const metadata = reactive({ bangumi: { base_url: '', user_agent: '', proxy_mode: 'auto' }, mikan: { archive_fallback: true }, tmdb: {}, priority: '' })
 const healthText = { ok: '正常', degraded: '降级', unknown: '未知' }
 const mirrorVisible = ref(false)
 const mirrorText = ref('')
@@ -126,6 +139,7 @@ async function load() {
     searchSources.value = data.search_sources || []
     const meta = await api.get('/metadata-sources')
     metadata.bangumi = meta.bangumi || metadata.bangumi
+    metadata.mikan = meta.mikan || metadata.mikan
     metadata.tmdb = meta.tmdb || {}
     metadata.priority = meta.priority || ''
   } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
@@ -139,11 +153,14 @@ async function saveAll() {
     load()
   } catch (e) { ElMessage.error(e.message) } finally { saving.value = false }
 }
-async function saveMetadata() {
+async function saveMetadata(test = false) {
   saving.value = true
   try {
     await api.put('/metadata-sources', metadata)
-    ElMessage.success('信息源已保存')
+    if (test) {
+      const result = await api.post('/metadata-sources/bangumi/test', {})
+      ElMessage({ type: result.ok ? 'success' : 'warning', message: '已保存。' + result.message })
+    } else ElMessage.success('信息源已保存')
   } catch (e) { ElMessage.error(e.message) } finally { saving.value = false }
 }
 function editMirrors(row) {

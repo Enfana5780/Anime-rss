@@ -203,3 +203,12 @@ func (s *Server) retryDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, rec)
 }
+
+func (s *Server) refreshSubscriptionTotal(w http.ResponseWriter, r *http.Request) {
+	sub, err := s.App.RefreshSubscriptionTotal(pathID(r))
+	if err != nil {
+		writeError(w, 400, "season_total_failed", "无法读取订阅", err.Error())
+		return
+	}
+	writeJSON(w, 200, sub)
+}

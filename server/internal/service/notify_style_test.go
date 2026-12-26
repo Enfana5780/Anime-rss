@@ -108,7 +108,7 @@ func TestStyleDeliveryAcrossChannels(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		a.Notify("download_completed", NotifyData{Title: "名字", Text: "原始详情"})
 		text := got["/one"]
-		if text == prev || text != got["/two"] || text != got["/custom"] || got["/own"] != "专属 名字" || !strings.Contains(text, "原始详情") {
+		if text == prev || text != got["/two"] || text != got["/custom"] || got["/own"] != "专属 名字" || strings.Contains(text, "原始详情") {
 			t.Fatal(got)
 		}
 		prev = text

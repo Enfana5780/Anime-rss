@@ -6,7 +6,12 @@ import (
 )
 
 func (d *DB) FinalCandidates() ([]int64, error) {
-	rows, err := d.SQL.Query("SELECT DISTINCT a.id FROM anime a JOIN subscriptions s ON s.anime_id=a.id JOIN download_records r ON r.subscription_id=s.id WHERE a.status!='archived' AND a.total_episodes>0 AND r.status='completed' AND r.episode=a.total_episodes AND (s.enabled=1 OR a.status='finished')")
+	rows, err := d.SQL.Query(`SELECT DISTINCT a.id FROM anime a
+        JOIN subscriptions s ON s.anime_id=a.id
+        JOIN download_records r ON ` + seasonRecordJoin + `
+        LEFT JOIN rss_items i ON i.id=r.rss_item_id
+        WHERE a.status!='archived' AND (s.enabled=1 OR a.status='finished')
+        AND (a.total_episodes=0 OR r.episode=a.total_episodes) AND ` + completedRegularEpisode)
 	if err != nil {
 		return nil, err
 	}
@@ -22,10 +27,39 @@ func (d *DB) FinalCandidates() ([]int64, error) {
 	return ids, rows.Err()
 }
 
+// Deleting a subscription leaves its downloads with the old subscription ID.
+// Only reuse a proven completion for the exact anime and sole replacement,
+// never share evidence between parallel subscriptions or unrelated tasks.
+const seasonRecordJoin = `(r.subscription_id=s.id OR (
+    r.anime_id=s.anime_id AND r.subscription_id IS NOT NULL AND r.status='completed'
+    AND (r.source_id='' OR r.source_id=s.source_id)
+    AND NOT EXISTS (SELECT 1 FROM download_records own WHERE own.subscription_id=s.id AND own.status IN ('sent','completed'))
+    AND NOT EXISTS (SELECT 1 FROM subscriptions old WHERE old.id=r.subscription_id)
+    AND NOT EXISTS (SELECT 1 FROM subscriptions other WHERE other.anime_id=s.anime_id AND other.id<>s.id)
+))`
+
+func (d *DB) SetMissingTotal(id int64, total int) error {
+	_, e := d.SQL.Exec("UPDATE anime SET total_episodes=? WHERE id=? AND total_episodes=0 AND status!='archived' AND ?>0", total, id, total)
+	return e
+}
+
+// Keep the upgrade scan and the live completion check on the same evidence.
+const completedRegularEpisode = `r.status='completed' AND r.episode>0 AND r.episode=CAST(r.episode AS INTEGER)
+    AND COALESCE(i.is_batch,0)=0 AND COALESCE(i.kind,'tv') IN ('tv','')`
+
+func (d *DB) LatestCompletedEpisode(animeID int64) (int, error) {
+	var ep int
+	err := d.SQL.QueryRow(`SELECT COALESCE(MAX(CAST(r.episode AS INTEGER)),0)
+        FROM subscriptions s JOIN download_records r ON `+seasonRecordJoin+`
+        LEFT JOIN rss_items i ON i.id=r.rss_item_id
+        WHERE s.anime_id=? AND s.enabled=1 AND `+completedRegularEpisode, animeID).Scan(&ep)
+	return ep, err
+}
+
 // Download records store season-relative numbers. A manually restored
 // subscription must not be archived again on the basis of the old finale.
 func (d *DB) CompletedSeason(id int64, total int) (map[int]bool, bool, error) {
-	rows, err := d.SQL.Query("SELECT r.episode, r.completed_at, s.status_changed_at, s.created_at FROM download_records r JOIN subscriptions s ON s.id=r.subscription_id LEFT JOIN rss_items i ON i.id=r.rss_item_id WHERE s.id=? AND r.status='completed' AND r.episode>0 AND COALESCE(i.is_batch,0)=0 AND COALESCE(i.kind,'tv') IN ('tv','')", id)
+	rows, err := d.SQL.Query("SELECT r.episode, r.completed_at, s.status_changed_at, s.created_at FROM download_records r JOIN subscriptions s ON "+seasonRecordJoin+" LEFT JOIN rss_items i ON i.id=r.rss_item_id WHERE s.id=? AND "+completedRegularEpisode, id)
 	if err != nil {
 		return nil, false, err
 	}
@@ -56,6 +90,16 @@ func (d *DB) SetConfirmedTotal(id int64, total int) error {
 	return err
 }
 
+const seasonBusySQL = `SELECT COUNT(*) FROM download_records WHERE anime_id=? AND (status='sent' OR (status='pending' AND (subscription_id IS NULL OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.id=download_records.subscription_id))) OR (status='completed' AND postprocess_status='' AND completed_at!='' AND datetime(completed_at)>datetime('now','-10 minutes')))`
+
+// Avoid repeating Bangumi requests while another task still blocks archiving.
+// ArchiveSeason repeats this check inside the transaction.
+func (d *DB) SeasonBusy(id int64) (bool, error) {
+	var busy int
+	err := d.SQL.QueryRow(seasonBusySQL, id).Scan(&busy)
+	return busy > 0, err
+}
+
 func (d *DB) ArchiveSeason(an *model.Anime) (bool, error) {
 	tx, err := d.SQL.Begin()
 	if err != nil {
@@ -63,7 +107,7 @@ func (d *DB) ArchiveSeason(an *model.Anime) (bool, error) {
 	}
 	defer tx.Rollback()
 	var busy int
-	err = tx.QueryRow("SELECT COUNT(*) FROM download_records WHERE anime_id=? AND (status IN ('sent','pending') OR (status='completed' AND postprocess_status='' AND completed_at!='' AND datetime(completed_at)>datetime('now','-10 minutes')))", an.ID).Scan(&busy)
+	err = tx.QueryRow(seasonBusySQL, an.ID).Scan(&busy)
 	if err != nil || busy > 0 {
 		return false, err
 	}
@@ -79,6 +123,10 @@ func (d *DB) ArchiveSeason(an *model.Anime) (bool, error) {
 		return false, err
 	}
 	if _, err := tx.Exec("UPDATE subscriptions SET enabled=0,status_changed_at=? WHERE anime_id=?", at, an.ID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE schedule SET state='DAILY',next_poll_at='',missed_weeks=0,missed_week_key=''
+        WHERE subscription_id IN (SELECT id FROM subscriptions WHERE anime_id=?)`, an.ID); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

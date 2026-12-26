@@ -358,6 +358,18 @@ func (a *App) existingEpisodesFromLocal(sub *model.Subscription, anime *model.An
 	for ep := range local {
 		existing[normalizeEpisode(ep, offset)] = true
 	}
+	// Deleted subscriptions may have used absolute numbering (e.g. 25..31).
+	// Never union their records with the current library. A verified prior
+	// finale can restore an empty archive, never suppress an active download.
+	if len(existing) == 0 && sub != nil && anime != nil && anime.Status == "archived" && anime.TotalEpisodes > 0 {
+		if completed, ready, err := a.DB.CompletedSeason(sub.ID, anime.TotalEpisodes); err == nil && ready {
+			for ep := range completed {
+				if ep <= anime.TotalEpisodes {
+					existing[ep] = true
+				}
+			}
+		}
+	}
 	return existing
 }
 
@@ -595,7 +607,7 @@ func (a *App) buildFillPreview(sub *model.Subscription, anime *model.Anime, item
 	if total == 0 {
 		total = int(latest)
 	}
-	preview := &FillPreview{Mode: mode, Existing: len(existing), Total: total, Entries: []FillEntry{}}
+	preview := &FillPreview{Mode: mode, Existing: availableEpisodeCount(existing, total), Total: total, Entries: []FillEntry{}}
 	for i := 1; i <= total; i++ {
 		if !existing[i] {
 			preview.Missing = append(preview.Missing, i)

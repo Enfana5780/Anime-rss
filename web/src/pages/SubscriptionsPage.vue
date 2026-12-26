@@ -11,7 +11,9 @@
           <el-option label="全部" value="all" />
           <el-option label="已归档" value="archived" />
         </el-select>
-        <el-button :loading="loading" @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
+        <el-button :loading="loading || !!refreshing" @click="refreshTotals" title="刷新列表并重新查询缺少集数或等待归档的订阅">
+          <el-icon v-if="!refreshing"><Refresh /></el-icon>{{ refreshing || '刷新' }}
+        </el-button>
       </div>
     </div>
 
@@ -23,6 +25,8 @@
     </div>
 
     <div class="panel panel-pad">
+      <el-alert v-if="networkIssues > 1" type="warning" show-icon :closable="false" style="margin-bottom:12px"
+        :title="`${networkIssues} 条订阅上次未能连接 Bangumi，暂时保留订阅。可在信息源设置中检查连接方式，悬停查看各条详情。`" />
       <el-table v-if="loading || filteredList.length" :data="filteredList" v-loading="loading" :empty-text="loading ? '正在加载…' : '暂无订阅'" row-key="id">
         <el-table-column label="番名" min-width="240">
           <template #default="{ row }">
@@ -33,14 +37,20 @@
         </el-table-column>
         <el-table-column label="状态" width="86">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.anime_status)" size="small" effect="plain">{{ statusText[row.anime_status] || row.anime_status || '连载中' }}</el-tag>
-            <div v-if="row.enabled && row.anime_status !== 'archived'" class="small muted" style="margin-top:4px">{{ scheduleText[row.schedule?.state] || '—' }}</div>
+            <el-tag v-if="row.finale_pending" type="warning" size="small" effect="plain" title="末集已下载，正在等待总集数复核或相关任务完成">待归档</el-tag>
+            <el-tag v-else :type="statusType(row.anime_status)" size="small" effect="plain">{{ statusText[row.anime_status] || row.anime_status || '连载中' }}</el-tag>
+            <div v-if="row.enabled && !row.finale_pending && row.anime_status !== 'archived'" class="small muted" style="margin-top:4px">{{ scheduleText[row.schedule?.state] || '—' }}</div>
           </template>
         </el-table-column>
         <el-table-column label="进度 / 缺失" width="132">
           <template #default="{ row }">
             <div>已收录 {{ row.available_count ?? row.downloaded_count }} 集</div>
             <div v-if="row.total_episodes" class="small muted">全 {{ row.total_episodes }} 集</div>
+            <div v-else-if="row.anime_id && row.source_id === 'mikan' && !row.season_note" class="small muted">总集数待确认</div>
+            <el-tooltip v-if="networkIssues > 1 && networkIssue(row)" :content="row.season_note" placement="top">
+              <span class="small muted" tabindex="0">{{ row.total_episodes ? '集数待复核' : '总集数待确认' }}</span>
+            </el-tooltip>
+            <div v-else-if="row.season_note" class="small" style="color:var(--el-color-warning-dark-2)">{{ row.season_note }}</div>
             <div v-if="row.filters?.episode_offset" class="small muted">偏移 {{ row.filters.episode_offset }}</div>
             <el-tag
               v-if="row.missing_episodes?.length"
@@ -66,7 +76,7 @@
           <template #default="{ row }">
             <div class="sub-actions">
               <el-button v-if="row.anime_status === 'archived'" size="small" link type="primary" @click="more('restore', row)">恢复</el-button>
-              <el-button v-else size="small" link type="primary" @click="check(row, $event)">检查</el-button>
+              <el-button v-else size="small" link type="primary" :loading="checking.has(row.id)" @click="check(row, $event)">检查</el-button>
               <el-dropdown trigger="click" @command="(cmd) => more(cmd, row)">
                 <el-button size="small" link class="more-btn">更多<el-icon><ArrowDown /></el-icon></el-button>
                 <template #dropdown>
@@ -250,6 +260,8 @@ const list = ref([])
 const statusFilter = ref('active')
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const loading = ref(false)
+const refreshing = ref('')
+const checking = reactive(new Set())
 const animeVisible = ref(false)
 const animeID = ref(0)
 const fillVisible = ref(false)
@@ -287,6 +299,10 @@ const filteredList = computed(() => {
   if (statusFilter.value === 'archived') return list.value.filter((s) => s.anime_status === 'archived')
   return list.value.filter((s) => s.anime_status !== 'archived')
 })
+function networkIssue(row) {
+  return /^Bangumi (连接超时|域名解析失败|代理不可用|连接失败)/.test(row.season_note || '')
+}
+const networkIssues = computed(() => filteredList.value.filter(networkIssue).length)
 const emptyDescription = computed(() => list.value.length
   ? '当前筛选条件下没有订阅'
   : '还没有订阅，去新番周表选择番组与字幕组吧')
@@ -302,17 +318,46 @@ function openAnime(id) { animeID.value = id; animeVisible.value = true }
 async function toggle(row, enabled) {
   try { await api.post(`/subscriptions/${row.id}/enable`, { enabled }); row.enabled = enabled } catch (e) { ElMessage.error(e.message) }
 }
+async function refreshTotals() {
+  if (refreshing.value) return
+  refreshing.value = '刷新中'
+  let failed = 0
+  try {
+    await load()
+    const pending = list.value.filter(row => row.enabled && row.anime_id && row.anime_status !== 'archived' &&
+      (!row.total_episodes || row.finale_pending))
+    const unique = [...new Map(pending.map(row => [row.anime_id, row])).values()]
+    for (const [index, row] of unique.entries()) {
+      if (checking.has(row.id)) continue
+      refreshing.value = `核对集数 ${index + 1}/${unique.length}`
+      checking.add(row.id)
+      try {
+        const updated = await api.post(`/subscriptions/${row.id}/season-total`, {})
+        row.total_episodes = updated.total_episodes
+        row.season_note = updated.season_note
+        row.anime_status = updated.anime_status
+        row.enabled = updated.enabled
+        row.finale_pending = updated.finale_pending
+        if (updated.season_note || !updated.total_episodes) failed++
+      } catch { failed++ } finally { checking.delete(row.id) }
+    }
+    if (unique.length) await load()
+    if (failed && (networkIssues.value < 2 || failed > networkIssues.value)) ElMessage.warning(`有 ${failed} 部番剧未能完成核对，请查看进度栏`)
+  } finally { refreshing.value = '' }
+}
+
 async function check(row, event) {
+  if (checking.has(row.id)) return
+  checking.add(row.id)
   event?.currentTarget?.blur()
   const loadingMsg = ElMessage({ message: '正在检查…', duration: 0 })
   try {
     const res = await api.post(`/subscriptions/${row.id}/check`, {})
-    loadingMsg.close()
     if (res.pushed) ElMessage.success(`已推送 ${res.pushed} 条`)
     else if (res.failed) ElMessage.error(res.message || '检查失败')
     else ElMessage.info(res.message || '没有新条目')
-    load()
-  } catch (e) { loadingMsg.close(); ElMessage.error(e.message) }
+  } catch (e) { ElMessage.error(e.message) }
+  finally { loadingMsg.close(); checking.delete(row.id); await load() }
 }
 async function openCheckLogs() {
   checkLogVisible.value = true

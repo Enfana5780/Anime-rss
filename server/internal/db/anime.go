@@ -140,7 +140,7 @@ func (db *DB) UpdateAnime(a *model.Anime) error {
 }
 
 func (db *DB) UpdateAnimeStatus(id int64, status string) error {
-	_, err := db.SQL.Exec(`UPDATE anime SET status=?, updated_at=? WHERE id=?`, status, util.NowString(), id)
+	_, err := db.SQL.Exec(`UPDATE anime SET status=?, updated_at=? WHERE id=? AND status!='archived'`, status, util.NowString(), id)
 	return err
 }
 

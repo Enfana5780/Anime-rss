@@ -581,6 +581,46 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 	if trigger == "scheduled" && (!sub.Enabled || sch.PauseUntil > util.NowString()) {
 		return &CheckResult{Message: "订阅已停用或暂停", LogSkipped: true}, nil
 	}
+	if anime != nil && sub.Enabled {
+		manual := trigger == "manual"
+		_, ready, _ := a.DB.CompletedSeason(sub.ID, anime.TotalEpisodes)
+		if manual || ready || anime.TotalEpisodes == 0 || trigger == "created" {
+			mode := onCompletion
+			if manual || (trigger == "created" && anime.TotalEpisodes == 0) {
+				mode = onDemand
+			}
+			a.reconcileSeason(anime.ID, nil, mode)
+			if latest, e := a.DB.GetAnime(anime.ID); e == nil {
+				anime = latest
+				if anime.Status == "archived" {
+					return &CheckResult{Message: fmt.Sprintf("全 %d 集，本季完结，已归档", anime.TotalEpisodes), State: "DAILY", LogSkipped: true}, nil
+				}
+				_, ready, _ = a.DB.CompletedSeason(sub.ID, anime.TotalEpisodes)
+				if ready {
+					sch.State, sch.MissedWeeks, sch.MissedWeekKey = "DAILY", 0, ""
+					sch.NextPollAt = util.FormatTime(time.Now().In(util.CST).Add(30 * time.Minute))
+					note := a.seasonNote(anime.ID)
+					if note == "" {
+						note = "等待其他订阅或下载任务完成"
+					}
+					return &CheckResult{Message: "末集已下载，" + note, State: sch.State, NextPollAt: sch.NextPollAt, LogSkipped: true}, a.DB.SaveSchedule(&sch)
+				}
+				if manual {
+					note := a.seasonNote(anime.ID)
+					if note == "" && anime.TotalEpisodes > 0 {
+						note = fmt.Sprintf("本季共 %d 集", anime.TotalEpisodes)
+					}
+					if note != "" {
+						defer func() {
+							if result != nil {
+								result.Message = strings.TrimSuffix(note+"，"+result.Message, "，")
+							}
+						}()
+					}
+				}
+			}
+		}
+	}
 	prevState := sch.State
 	prevMissed := sch.MissedWeeks
 	now := time.Now().In(util.CST)
@@ -853,6 +893,18 @@ func (a *App) CheckSubscription(ctx context.Context, subID int64, trigger string
 		sch.MissedWeekKey = res.MissedWeekKey
 		sch.FoundThisWeek = res.FoundThisWeek
 	}
+	// A completion callback may have run while the RSS request was in flight.
+	if anime != nil && (sch.MissedWeeks > prevMissed || sch.State == "HIATUS") {
+		latest, e := a.DB.GetAnime(anime.ID)
+		if e == nil && latest.Status == "archived" {
+			return &CheckResult{Message: "本季完结，已归档", State: "DAILY", LogSkipped: true}, nil
+		}
+		if e == nil && latest.TotalEpisodes > 0 {
+			if _, ready, _ := a.DB.CompletedSeason(sub.ID, latest.TotalEpisodes); ready {
+				sch.State, sch.MissedWeeks, sch.MissedWeekKey = "DAILY", 0, ""
+			}
+		}
+	}
 	sch.LearnedSamplesJSON = ""
 	_ = a.DB.SaveSchedule(&sch)
 	if anime != nil && anime.Status != "finished" && sch.MissedWeeks >= settings.HiatusWeeks {
@@ -900,6 +952,16 @@ func (a *App) ListSubscriptions() ([]model.Subscription, error) {
 		local := a.localEpisodeSet(sub, anime)
 		a.ensureStoredEpisodeOffsetWithLocal(sub, anime, local)
 		existing := a.existingEpisodesFromLocal(sub, anime, local)
+		if sub.AnimeID != nil && sub.Enabled && sub.AnimeStatus != "archived" {
+			sub.SeasonNote = a.seasonNote(*sub.AnimeID)
+		}
+		if sub.AnimeID != nil {
+			_, ready, _ := a.DB.CompletedSeason(sub.ID, sub.TotalEpisodes)
+			sub.FinalePending = sub.Enabled && sub.AnimeStatus != "archived" && ready
+			if sub.Enabled && sub.TotalEpisodes > 0 && !ready && existing[sub.TotalEpisodes] && sub.SeasonNote == "" && (sub.StatusChangedAt == "" || sub.StatusChangedAt == sub.CreatedAt) {
+				sub.SeasonNote = "末集尚无下载完成记录"
+			}
+		}
 		knownMax := a.knownMaxEpisode(sub, anime, existing)
 		sub.AvailableCount = availableEpisodeCount(existing, knownMax)
 		sub.MissingEpisodes = missingEpisodeNumbers(existing, knownMax)
@@ -1567,6 +1629,10 @@ func latestOnly(items []model.RSSItem) []model.RSSItem {
 }
 
 func (a *App) notifySubscription(sub *model.Subscription, anime *model.Anime, event, text string) {
+	a.Notify(event, subscriptionNotice(sub, anime, text))
+}
+
+func subscriptionNotice(sub *model.Subscription, anime *model.Anime, text string) NotifyData {
 	title := ""
 	total := 0
 	if anime != nil {
@@ -1587,5 +1653,26 @@ func (a *App) notifySubscription(sub *model.Subscription, anime *model.Anime, ev
 		id := sub.ID
 		sid = &id
 	}
-	a.Notify(event, NotifyData{Title: title, Season: 1, Total: total, Text: text, SubscriptionID: sid})
+	return NotifyData{Title: title, Season: 1, Total: total, Text: text, SubscriptionID: sid}
+}
+
+// Refresh metadata without running feed selection or queueing downloads.
+func (a *App) RefreshSubscriptionTotal(id int64) (*model.Subscription, error) {
+	sub, err := a.DB.GetSubscription(id)
+	if err != nil {
+		return nil, err
+	}
+	if sub.AnimeID == nil || !sub.Enabled || sub.AnimeStatus == "archived" {
+		return sub, nil
+	}
+	a.reconcileSeason(*sub.AnimeID, nil, onDemand)
+	sub, err = a.DB.GetSubscription(id)
+	if err != nil {
+		return nil, err
+	}
+	if sub.AnimeID != nil && sub.Enabled {
+		sub.SeasonNote = a.seasonNote(*sub.AnimeID)
+		_, sub.FinalePending, _ = a.DB.CompletedSeason(id, sub.TotalEpisodes)
+	}
+	return sub, nil
 }

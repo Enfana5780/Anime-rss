@@ -122,6 +122,13 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 	for _, info := range findNodes(doc, func(x *html.Node) bool { return hasClass(x, "bangumi-info") }) {
 		text := strings.TrimSpace(textContent(info))
 		switch {
+		case strings.HasPrefix(text, "总集数"):
+			label, value, found := strings.Cut(strings.ReplaceAll(text, "：", ":"), ":")
+			if found && strings.TrimSpace(label) == "总集数" {
+				if n, e := strconv.Atoi(strings.TrimSpace(value)); e == nil && n > 0 && n <= 10000 {
+					p.TotalEpisodes = n
+				}
+			}
 		case strings.HasPrefix(text, "放送日期"):
 			p.WeekdayJST = parseWeekdayJST(text)
 		case strings.HasPrefix(text, "放送开始"):
@@ -136,14 +143,35 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 			if a := findFirst(info, func(x *html.Node) bool { return x.Type == html.ElementNode && x.Data == "a" }); a != nil {
 				p.OfficialSite = attr(a, "href")
 			}
-		case strings.Contains(text, "Bangumi"):
-			if a := findFirst(info, func(x *html.Node) bool { return x.Type == html.ElementNode && x.Data == "a" }); a != nil {
-				href := attr(a, "href")
-				re := regexp.MustCompile(`/subject/(\d+)`)
-				if mm := re.FindStringSubmatch(href); mm != nil {
-					p.BGMSubjectID, _ = strconv.ParseInt(mm[1], 10, 64)
-				}
+		}
+	}
+	// An icon-only link or a translated link label is still a valid mapping.
+	// Never infer a subject from a title or a generic /subject/ link.
+	for _, link := range findNodes(doc, func(n *html.Node) bool { return n.Type == html.ElementNode && n.Data == "a" }) {
+		u, err := url.Parse(strings.TrimSpace(attr(link, "href")))
+		if err != nil {
+			continue
+		}
+		switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+		case "bgm.tv", "bangumi.tv", "chii.in":
+			raw, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/subject/")
+			if !ok {
+				continue
 			}
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id <= 0 {
+				continue
+			}
+			if p.BGMSubjectID != 0 && p.BGMSubjectID != id {
+				p.BGMSubjectID = 0
+				break
+			}
+			p.BGMSubjectID = id
+		default:
+			continue
+		}
+		if p.BGMSubjectID == 0 {
+			break
 		}
 	}
 	// Subgroup blocks: #bangumi-m-<subgroupid>

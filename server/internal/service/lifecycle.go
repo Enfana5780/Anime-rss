@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"fmt"
 	"time"
 
@@ -72,35 +71,32 @@ func (a *App) refreshSubscriptionsMetadata() {
 			continue
 		}
 		seen[*sub.AnimeID] = true
-		anime, err := a.DB.GetAnime(*sub.AnimeID)
-		if err != nil || anime.BGMSubjectID == 0 {
+		if sub.TotalEpisodes == 0 && sub.AnimeStatus != "archived" && sub.AnimeStatus != "finished" {
+			a.reconcileSeason(*sub.AnimeID, nil, onMaintenance)
+		}
+	}
+}
+
+// Repair totals saved by versions that treated OP/ED as regular episodes.
+// The update check is separate from normal daily/weekly metadata polling.
+func (a *App) repairSeasonCounts() {
+	list, err := a.DB.ListSubscriptions()
+	if err != nil {
+		return
+	}
+	seen := map[int64]bool{}
+	for _, sub := range list {
+		if sub.AnimeID == nil || !sub.Enabled || sub.AnimeStatus == "archived" || sub.TotalEpisodes <= 0 || sub.SourceID != "mikan" {
 			continue
 		}
-		if anime.Status == "archived" || anime.Status == "finished" || anime.TotalEpisodes > 0 {
+		id := *sub.AnimeID
+		if seen[id] {
 			continue
 		}
-		if anime.MetadataFetchedAt != "" {
-			if t, err := util.ParseTime(anime.MetadataFetchedAt); err == nil && time.Since(t) < 7*24*time.Hour {
-				continue
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		subject, err := a.Bangumi.ConfirmSubject(ctx, anime.BGMSubjectID)
-		cancel()
-		if err != nil {
+		seen[id] = true
+		if _, _, _, _, ok := a.DB.CacheGet("regular_count", fmt.Sprint(id)); ok {
 			continue
 		}
-		anime, err = a.DB.GetAnime(anime.ID)
-		if err != nil || anime.TotalEpisodes > 0 || anime.Status == "archived" {
-			continue
-		}
-		oldTotal := anime.TotalEpisodes
-		a.applySubject(anime, subject)
-		if a.DB.UpdateAnime(anime) == nil && anime.TotalEpisodes > 0 {
-			a.checkAnimeCompletion(anime.ID)
-		}
-		if oldTotal != anime.TotalEpisodes && a.Log != nil {
-			a.Log.Infof("anime %d total episodes %d -> %d", anime.ID, oldTotal, anime.TotalEpisodes)
-		}
+		a.reconcileSeason(id, nil, onDemand)
 	}
 }

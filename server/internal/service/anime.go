@@ -27,6 +27,12 @@ func (a *App) GetAnimeDetail(ctx context.Context, id int64, force bool) (*model.
 		if err != nil {
 			a.Log.Warnf("mikan page %d: %v", an.MikanBangumiID, err)
 		} else if page != nil {
+			if page.TotalEpisodes > 0 && an.TotalEpisodes == 0 {
+				an.TotalEpisodes = page.TotalEpisodes
+				if !fresh {
+					_ = a.DB.SetMissingTotal(an.ID, page.TotalEpisodes)
+				}
+			}
 			if page.Title != "" {
 				an.Title = page.Title
 			}

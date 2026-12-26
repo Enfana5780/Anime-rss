@@ -16,14 +16,15 @@ type WeekAnime struct {
 }
 
 type AnimePage struct {
-	Title        string         `json:"title"`
-	CoverURL     string         `json:"cover_url"`
-	WeekdayJST   int            `json:"weekday_jst"`
-	AirStart     string         `json:"air_start"`
-	OfficialSite string         `json:"official_site"`
-	BGMSubjectID int64          `json:"bgm_subject_id"`
-	Subgroups    []SubgroupInfo `json:"subgroups"`
-	ItemsLoaded  bool           `json:"items_loaded"`
+	TotalEpisodes int            `json:"total_episodes,omitempty"`
+	Title         string         `json:"title"`
+	CoverURL      string         `json:"cover_url"`
+	WeekdayJST    int            `json:"weekday_jst"`
+	AirStart      string         `json:"air_start"`
+	OfficialSite  string         `json:"official_site"`
+	BGMSubjectID  int64          `json:"bgm_subject_id"`
+	Subgroups     []SubgroupInfo `json:"subgroups"`
+	ItemsLoaded   bool           `json:"items_loaded"`
 }
 
 type SubgroupInfo struct {

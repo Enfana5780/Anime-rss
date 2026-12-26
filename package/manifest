@@ -1,5 +1,5 @@
 appname=animerss
-version=0.4.18
+version=0.4.21
 display_name=番剧订阅
 desc=Anime RSS 番剧订阅：浏览新番周表，按字幕组自动获取新集并推送到 qBittorrent、Transmission 或 aria2。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=animerss.main
 ctl_stop=true
 checkport=false
 disable_authorization_path=false
-changelog=0.4.18 新增番喵撒娇、温柔陪伴、简洁播报和经典自定义通知风格，支持按事件预览、随机文案与换一句。
+changelog=0.4.21 修复跨季集号混入进度，支持 Bangumi 内置代理、连接测试和超时后通过蜜柑复核末集。

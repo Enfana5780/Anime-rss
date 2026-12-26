@@ -32,7 +32,7 @@ func TestMigrateV11UpdatesOldDailyDefault(t *testing.T) {
 	if got := d.GetSetting("daily_check"); got != "21:00" {
 		t.Fatalf("daily_check = %q, want 21:00", got)
 	}
-	if got := d.GetSetting("bangumi_user_agent"); got != "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)" {
+	if got := d.GetSetting("bangumi_user_agent"); got != "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)" {
 		t.Fatalf("user agent = %q", got)
 	}
 	var n int

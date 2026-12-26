@@ -18,7 +18,7 @@ import (
 	"github.com/Enfana5780/anime-rss/internal/util"
 )
 
-const DefaultUserAgent = "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)"
+const DefaultUserAgent = "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)"
 
 type Client struct {
 	mu             sync.Mutex
@@ -58,7 +58,31 @@ type RequestOptions struct {
 }
 
 func New(log *util.Logger) *Client {
-	return NewWithTransport(log, &http.Transport{MaxIdleConns: 32, IdleConnTimeout: 90 * time.Second})
+	return NewWithTransport(log, &http.Transport{MaxIdleConns: 32, IdleConnTimeout: 90 * time.Second, Proxy: metadataProxy})
+}
+
+// Respect HTTPS_PROXY/NO_PROXY for public episode lookups only. Never forward
+// downloader, webhook or other private traffic to a system environment proxy.
+func metadataProxy(req *http.Request) (*url.URL, error) {
+	if req.Method != http.MethodGet || req.URL.Scheme != "https" {
+		return nil, nil
+	}
+	path := req.URL.Path
+	switch req.URL.Host {
+	case "api.bgm.tv":
+		if strings.HasPrefix(path, "/v0/subjects/") {
+			return http.ProxyFromEnvironment(req)
+		}
+	case "bangumi.tv", "bgm.tv":
+		if strings.HasPrefix(path, "/subject/") {
+			return http.ProxyFromEnvironment(req)
+		}
+	case "mikanani.kas.pub":
+		if strings.HasPrefix(path, "/Home/Bangumi/") {
+			return http.ProxyFromEnvironment(req)
+		}
+	}
+	return nil, nil
 }
 
 // NewWithTransport allows offline integration tests to supply a direct transport.

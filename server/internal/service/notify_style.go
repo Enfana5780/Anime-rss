@@ -27,7 +27,7 @@ var notificationLines = map[string]map[string][]string{
 		},
 		"error": {
 			"主人，番喵碰到一点小麻烦，帮我看一眼好不好？",
-			"呜，刚才那一步没成功，线索放在下面啦。",
+			"呜，刚才那一步没成功，主人帮我看看喵。",
 			"小爪子卡住啦，主人来搭把手喵～",
 		},
 		"finished": {
@@ -74,13 +74,13 @@ var notificationLines = map[string]map[string][]string{
 		},
 		"missing": {
 			"片单里还缺几集，开看前可以先补一补。",
-			"有几集还没收录，我把缺的集数列在下面了。",
+			"有几集还没收录，记得回来看看。",
 			"这部还没收齐，记得看看缺集清单哦。",
 		},
 		"error": {
-			"这次没能顺利完成，下面是具体原因。",
+			"这次没能顺利完成，有空看看日志吧。",
 			"有一步遇到了问题，有空时帮我看看吧。",
-			"这次操作没有成功，先把错误信息留给你。",
+			"这次操作没有成功，可以去日志里看看原因。",
 		},
 		"finished": {
 			"又陪你追完了一季，期待和你一起看下一部。",
@@ -105,12 +105,12 @@ var notificationLines = map[string]map[string][]string{
 		"downloader_error": {
 			"暂时连不上下载器，方便时检查一下连接吧。",
 			"下载器没有回应，可能需要你看一下设置。",
-			"和下载器的连接出了点问题，详情放在下面了。",
+			"和下载器的连接出了点问题，稍后再看看吧。",
 		},
 		"source_switched": {
 			"原站点暂时连不上，已经换到备用地址了。",
 			"刚才的来源没有响应，我换了一个入口继续查找。",
-			"这次换了个站点，新的地址记在下面了。",
+			"这次换了个站点，我会继续留意更新。",
 		},
 	},
 }
@@ -167,43 +167,30 @@ func withEvent(event string, data NotifyData) NotifyData {
 	return data
 }
 
-func renderStyled(style, tpl, opening string, d NotifyData) string {
-	if style == "template" || !ValidNotificationStyle(style) {
-		if strings.TrimSpace(tpl) == "" {
-			tpl = defaultNotifyTemplate
-		}
-		return renderNotify(tpl, d)
-	}
-	lines := []string{}
-	if opening != "" {
-		lines = append(lines, opening, "")
-	}
-	headline := d.Emoji + " " + d.Action
-	if d.Title != "" {
-		headline += " · " + d.Title
+func noticeHeadline(d NotifyData) string {
+	line := d.Emoji + " " + d.Action
+	if d.Title != "" && !(d.Event == "downloader_error" && d.Title == d.Downloader) {
+		line += " · " + d.Title
 	}
 	if d.EpisodeSet {
-		headline += " " + renderNotify("第 ${episodeFormat} 集", d)
+		line += " " + renderNotify("第 ${episodeFormat} 集", d)
 	}
-	lines = append(lines, headline)
-	var details []string
-	if d.Subgroup != "" {
-		details = append(details, d.Subgroup)
+	if d.Event == "finished" {
+		line += "下载完成，已归档"
 	}
-	if d.Downloader != "" && d.Downloader != d.Title {
-		details = append(details, d.Downloader)
+	return line
+}
+
+func renderStyled(style, tpl, opening string, d NotifyData) string {
+	if style == "template" || !ValidNotificationStyle(style) {
+		if t := strings.TrimSpace(tpl); t != "" && t != legacyNotifyTemplate {
+			return renderNotify(tpl, d)
+		}
 	}
-	if len(details) > 0 {
-		lines = append(lines, strings.Join(details, " · "))
+	if opening != "" {
+		return opening + "\n" + noticeHeadline(d)
 	}
-	text := strings.TrimSpace(d.Text)
-	if text != "" && text != d.Title {
-		lines = append(lines, text)
-	}
-	if d.Error != "" && !strings.Contains(text, d.Error) {
-		lines = append(lines, d.Error)
-	}
-	return strings.Join(lines, "\n")
+	return noticeHeadline(d)
 }
 
 // A preview never sends, logs, saves or advances the live random sequence.
@@ -226,7 +213,8 @@ func NotificationPreview(style, tpl, event string) ([]string, error) {
 	case "missing":
 		d.Text = "缺少第 3、5 集"
 	case "finished":
-		d.Text = "第 12 集下载完成，订阅已归档"
+		d.Episode, d.EpisodeSet = 12, true
+		d.Text = "第 12 集下载完成，本季完结，已归档"
 	case "fish":
 		d.Text = "距离最近一次发布已超过 10 天"
 	case "missed_week":

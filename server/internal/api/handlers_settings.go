@@ -21,7 +21,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"authorized_paths": s.App.Paths.Authorized(),
 		"app": map[string]any{
 			"display_name": "番剧订阅", "english_name": "Anime RSS", "appname": "animerss",
-			"version": "0.4.18", "maintainer": "Enfana5780", "license": "MIT",
+			"version": "0.4.21", "maintainer": "Enfana5780", "license": "MIT",
 			"tmdb_enabled": false,
 		},
 		"disclaimer": "本工具为中立的技术辅助工具，不存储或分发任何内容。订阅源、下载器与代理均需用户自行配置，用户对内容的合法使用负责。",
@@ -179,11 +179,13 @@ func (s *Server) updateSearchSources(w http.ResponseWriter, r *http.Request) {
 func (s *Server) metadataSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"bangumi": map[string]any{
-			"base_url":   s.App.DB.GetSetting("bangumi_api_base"),
-			"user_agent": valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)"),
-			"enabled":    true,
+			"proxy_mode":      s.App.Bangumi.ConnectionMode(),
+			"proxy_available": s.App.Client.ProxyAvailable(),
+			"base_url":        s.App.DB.GetSetting("bangumi_api_base"),
+			"user_agent":      valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)"),
+			"enabled":         true,
 		},
-		"mikan":    map[string]any{"enabled": true, "use_page": true},
+		"mikan":    map[string]any{"enabled": true, "use_page": true, "archive_fallback": s.App.DB.GetSetting("mikan_archive_fallback") != "false"},
 		"tmdb":     map[string]any{"enabled": false, "notice": "TMDB 支持暂未启用（按需求暂不做）。"},
 		"priority": s.App.DB.GetSetting("metadata_priority"),
 	})
@@ -196,6 +198,17 @@ func (s *Server) updateMetadataSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bg, ok := body["bangumi"].(map[string]any); ok {
+		if v, ok := bg["proxy_mode"].(string); ok {
+			if v != "direct" && v != "auto" && v != "proxy" {
+				writeError(w, 400, "invalid", "请选择有效的连接方式", nil)
+				return
+			}
+			if err := s.App.DB.SetSetting("bangumi_proxy_mode", v); err != nil {
+				writeError(w, 500, "save_failed", "保存连接方式失败", nil)
+				return
+			}
+			s.App.Bangumi.SetConnectionMode(v)
+		}
 		if v, ok := bg["base_url"].(string); ok && strings.HasPrefix(v, "http") {
 			v = strings.TrimRight(v, "/")
 			_ = s.App.DB.SetSetting("bangumi_api_base", v)
@@ -206,10 +219,23 @@ func (s *Server) updateMetadataSources(w http.ResponseWriter, r *http.Request) {
 			s.App.Bangumi.SetUserAgent(v)
 		}
 	}
+	if mk, ok := body["mikan"].(map[string]any); ok {
+		if enabled, ok := mk["archive_fallback"].(bool); ok {
+			if err := s.App.DB.SetSetting("mikan_archive_fallback", fmt.Sprint(enabled)); err != nil {
+				writeError(w, 500, "save_failed", "保存蜜柑复核选项失败", nil)
+				return
+			}
+		}
+	}
 	if v, ok := body["priority"].(string); ok {
 		_ = s.App.DB.SetSetting("metadata_priority", v)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) testBangumi(w http.ResponseWriter, r *http.Request) {
+	message, ok := s.App.TestBangumi(r.Context())
+	writeJSON(w, 200, map[string]any{"ok": ok, "message": message})
 }
 
 // ---------- Downloaders ----------

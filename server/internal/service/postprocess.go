@@ -101,12 +101,7 @@ func (a *App) checkCompletionRecord(rec model.DownloadRecord) {
 	if err != nil {
 		return
 	}
-	go func() {
-		a.processCompleted(updated, st)
-		if updated.AnimeID != nil {
-			a.checkAnimeCompletion(*updated.AnimeID)
-		}
-	}()
+	go a.processCompleted(updated, st)
 }
 
 func (a *App) dispatchPending() {
@@ -168,6 +163,9 @@ func (a *App) processCompleted(rec *model.DownloadRecord, st *downloader.TaskSta
 	}
 	if sub != nil && !sub.NotifyEnabled {
 		_ = a.DB.SetPostprocessStatus(rec.ID, "skipped", "订阅通知/后处理已关闭")
+		if rec.AnimeID != nil {
+			a.checkAnimeCompletion(*rec.AnimeID)
+		}
 		return
 	}
 	errorText := ""
@@ -200,6 +198,9 @@ func (a *App) processCompleted(rec *model.DownloadRecord, st *downloader.TaskSta
 			}
 		}
 	}
+	if rec.AnimeID != nil && a.reconcileSeason(*rec.AnimeID, rec, onCompletion) {
+		return
+	}
 	title := ""
 	subgroup := ""
 	season := 1
@@ -218,13 +219,7 @@ func (a *App) processCompleted(rec *model.DownloadRecord, st *downloader.TaskSta
 		title = sub.Title
 	}
 	if title == "" {
-		title = st.Name
-	}
-	if title == "" && item != nil {
-		title = item.RawTitle
-	}
-	if title == "" {
-		title = filepath.Base(rec.SavePath)
+		title = "手动下载"
 	}
 	if item != nil {
 		p := titleparser.Parse(item.RawTitle)

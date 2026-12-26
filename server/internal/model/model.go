@@ -51,6 +51,7 @@ type Subgroup struct {
 }
 
 type Subscription struct {
+	SeasonNote          string         `json:"season_note,omitempty"`
 	ID                  int64          `json:"id"`
 	AnimeID             *int64         `json:"anime_id,omitempty"`
 	Title               string         `json:"title"`
@@ -81,6 +82,7 @@ type Subscription struct {
 	Schedule        *Schedule  `json:"schedule,omitempty"`
 	DownloadedCount int        `json:"downloaded_count"`
 	AvailableCount  int        `json:"available_count"`
+	FinalePending   bool       `json:"finale_pending,omitempty"`
 	MissingEpisodes []int      `json:"missing_episodes,omitempty"`
 	TotalEpisodes   int        `json:"total_episodes,omitempty"`
 	LastDownloadAt  string     `json:"last_download_at,omitempty"`
