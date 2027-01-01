@@ -101,6 +101,21 @@ func (b *Bangumi) Subject(ctx context.Context, id int64, force bool) (*Subject, 
 	return b.subject(ctx, id, force, true)
 }
 
+// CachedEpisodeCount is only a signal to recheck a disagreement. Cached
+// values alone must never authorize archiving, even within their TTL.
+func (b *Bangumi) CachedEpisodeCount(id int64) int {
+	if id <= 0 {
+		return 0
+	}
+	payload, _, _, _, ok := b.DB.CacheGet("bangumi", "subject:"+strconv.FormatInt(id, 10))
+	var s Subject
+	if !ok || json.Unmarshal([]byte(payload), &s) != nil || s.ID != id {
+		return 0
+	}
+	normalizeSeasonCount(&s)
+	return s.TotalEpisodes
+}
+
 // ConfirmSubject must not make an irreversible decision using stale fallback data.
 func (b *Bangumi) ConfirmSubject(ctx context.Context, id int64) (*Subject, error) {
 	subject, err := b.subject(ctx, id, true, false)

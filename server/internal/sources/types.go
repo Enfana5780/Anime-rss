@@ -16,6 +16,10 @@ type WeekAnime struct {
 }
 
 type AnimePage struct {
+	APIID         int64          `json:"api_id,omitempty"`
+	OriginalTitle string         `json:"original_title,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	Kind          string         `json:"kind,omitempty"`
 	TotalEpisodes int            `json:"total_episodes,omitempty"`
 	Title         string         `json:"title"`
 	CoverURL      string         `json:"cover_url"`
@@ -45,6 +49,7 @@ type SubgroupRef struct {
 }
 
 type FetchParams struct {
+	AllGroups bool
 	AnimeID   int64
 	MikanID   int64
 	MoeTagID  string

@@ -21,7 +21,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"authorized_paths": s.App.Paths.Authorized(),
 		"app": map[string]any{
 			"display_name": "番剧订阅", "english_name": "Anime RSS", "appname": "animerss",
-			"version": "0.4.21", "maintainer": "Enfana5780", "license": "MIT",
+			"version": "0.5.1", "maintainer": "Enfana5780", "license": "MIT",
 			"tmdb_enabled": false,
 		},
 		"disclaimer": "本工具为中立的技术辅助工具，不存储或分发任何内容。订阅源、下载器与代理均需用户自行配置，用户对内容的合法使用负责。",
@@ -182,10 +182,10 @@ func (s *Server) metadataSources(w http.ResponseWriter, r *http.Request) {
 			"proxy_mode":      s.App.Bangumi.ConnectionMode(),
 			"proxy_available": s.App.Client.ProxyAvailable(),
 			"base_url":        s.App.DB.GetSetting("bangumi_api_base"),
-			"user_agent":      valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)"),
+			"user_agent":      valueOr(s.App.DB.GetSetting("bangumi_user_agent"), "AnimeRSS/0.5.1 (+https://github.com/Enfana5780/anime-rss)"),
 			"enabled":         true,
 		},
-		"mikan":    map[string]any{"enabled": true, "use_page": true, "archive_fallback": s.App.DB.GetSetting("mikan_archive_fallback") != "false"},
+		"mikan":    map[string]any{"enabled": true, "use_page": true, "api_v1": s.App.DB.GetSetting("mikan_api_v1") != "false", "archive_fallback": s.App.DB.GetSetting("mikan_archive_fallback") != "false"},
 		"tmdb":     map[string]any{"enabled": false, "notice": "TMDB 支持暂未启用（按需求暂不做）。"},
 		"priority": s.App.DB.GetSetting("metadata_priority"),
 	})
@@ -220,6 +220,12 @@ func (s *Server) updateMetadataSources(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if mk, ok := body["mikan"].(map[string]any); ok {
+		if enabled, ok := mk["api_v1"].(bool); ok {
+			if err := s.App.DB.SetSetting("mikan_api_v1", fmt.Sprint(enabled)); err != nil {
+				writeError(w, 500, "save_failed", "保存蜜柑接口选项失败", nil)
+				return
+			}
+		}
 		if enabled, ok := mk["archive_fallback"].(bool); ok {
 			if err := s.App.DB.SetSetting("mikan_archive_fallback", fmt.Sprint(enabled)); err != nil {
 				writeError(w, 500, "save_failed", "保存蜜柑复核选项失败", nil)

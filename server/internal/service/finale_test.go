@@ -51,7 +51,7 @@ func TestFXFinaleRecovery(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			calls := 0
 			messages := make(chan string, 8)
-			a := automationApp(t, func(req *http.Request) string {
+			a := legacyMikanApp(t, func(req *http.Request) string {
 				switch req.URL.Path {
 				case "/Home/Bangumi/123":
 					calls++
@@ -141,7 +141,7 @@ func TestFXFinaleRecovery(t *testing.T) {
 func TestFXMissingTotalDeduplicatesUntilNewEpisode(t *testing.T) {
 	n := 0
 	mikan := 0
-	a := automationApp(t, func(r *http.Request) string {
+	a := legacyMikanApp(t, func(r *http.Request) string {
 		if r.URL.Path == "/Home/Bangumi/123" {
 			mikan++
 			return "<html></html>"
@@ -179,7 +179,7 @@ func TestFXMissingTotalDeduplicatesUntilNewEpisode(t *testing.T) {
 }
 
 func TestFXOfflineFinaleDoesNotReportHiatus(t *testing.T) {
-	a := automationApp(t, func(r *http.Request) string {
+	a := legacyMikanApp(t, func(r *http.Request) string {
 		if r.URL.Path != "/v0/subjects/622288" {
 			t.Errorf("unexpected %s", r.URL)
 		}
@@ -227,7 +227,7 @@ func TestFXOfficialPageFallback(t *testing.T) {
 		{"only chapters", `<h1><a href="/subject/622288">FX</a></h1><a>12</a><a>OP</a><a>ED</a>`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := automationApp(t, func(r *http.Request) string {
+			a := legacyMikanApp(t, func(r *http.Request) string {
 				switch r.URL.Host {
 				case "api.bgm.tv":
 					return ""
@@ -257,7 +257,7 @@ const fxAPI = `{"id":622288,"name_cn":"FX战士久留美","total_episodes":14,"e
 func TestFXRepairStored14AndResubscribe(t *testing.T) {
 	for _, mode := range []string{"upgrade", "resubscribe", "manual", "parallel", "sent", "restored"} {
 		t.Run(mode, func(t *testing.T) {
-			a := automationApp(t, func(r *http.Request) string {
+			a := legacyMikanApp(t, func(r *http.Request) string {
 				if r.URL.Path != "/v0/subjects/622288" {
 					t.Errorf("unexpected %s", r.URL.Path)
 				}
@@ -324,7 +324,7 @@ func TestFXRepairStored14AndResubscribe(t *testing.T) {
 
 func TestFXManualMetadataRefreshWithoutDownload(t *testing.T) {
 	requests := 0
-	a := automationApp(t, func(r *http.Request) string {
+	a := legacyMikanApp(t, func(r *http.Request) string {
 		requests++
 		if r.URL.Path != "/v0/subjects/622288" {
 			t.Errorf("refresh should not request feed %v", r.URL)
@@ -347,7 +347,7 @@ func TestFXManualMetadataRefreshWithoutDownload(t *testing.T) {
 
 func TestFXMikanCountDoesNotArchiveWithoutConfirmation(t *testing.T) {
 	offline := true
-	a := automationApp(t, func(r *http.Request) string {
+	a := legacyMikanApp(t, func(r *http.Request) string {
 		if r.URL.Path == "/Home/Bangumi/123" {
 			return `<p class="bangumi-info">总集数：12</p><p class="bangumi-info"><a href="https://bgm.tv/subject/622288">Bangumi</a></p>`
 		}

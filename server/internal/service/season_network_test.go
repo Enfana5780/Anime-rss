@@ -15,7 +15,7 @@ type seasonTransport func(*http.Request) (*http.Response, error)
 func (f seasonTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func offlineSeasonApp(t *testing.T, html string) *App {
-	a := automationApp(t, nil)
+	a := legacyMikanApp(t, nil)
 	c := httpclient.NewWithTransport(a.Log, seasonTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "mikanani.kas.pub" || html == "" {
 			return nil, context.DeadlineExceeded
@@ -86,7 +86,7 @@ func TestSeasonNetworkFallback(t *testing.T) {
 func TestRanmaSeasonNumbers(t *testing.T) {
 	for _, mode := range []string{"records", "local"} {
 		t.Run(mode, func(t *testing.T) {
-			a := automationApp(t, nil)
+			a := legacyMikanApp(t, nil)
 			aid, err := a.DB.CreateAnime(&model.Anime{Title: "乱马1/2 第三季", Kind: "tv", Status: "airing"})
 			if err != nil {
 				t.Fatal(err)
@@ -133,7 +133,7 @@ func TestRanmaSeasonNumbers(t *testing.T) {
 }
 
 func TestNetworkCooldownAcrossSubscriptions(t *testing.T) {
-	a := automationApp(t, nil)
+	a := legacyMikanApp(t, nil)
 	calls := map[string]int{}
 	c := httpclient.NewWithTransport(a.Log, seasonTransport(func(r *http.Request) (*http.Response, error) {
 		calls[r.URL.Host]++

@@ -18,7 +18,7 @@ import (
 	"github.com/Enfana5780/anime-rss/internal/util"
 )
 
-const DefaultUserAgent = "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)"
+const DefaultUserAgent = "AnimeRSS/0.5.1 (+https://github.com/Enfana5780/anime-rss)"
 
 type Client struct {
 	mu             sync.Mutex
@@ -77,8 +77,8 @@ func metadataProxy(req *http.Request) (*url.URL, error) {
 		if strings.HasPrefix(path, "/subject/") {
 			return http.ProxyFromEnvironment(req)
 		}
-	case "mikanani.kas.pub":
-		if strings.HasPrefix(path, "/Home/Bangumi/") {
+	case "mikanani.kas.pub", "mikanani.me":
+		if strings.HasPrefix(path, "/images/Bangumi/") || strings.HasPrefix(path, "/Home/Bangumi/") || path == "/api/v1/bangumi" || strings.HasPrefix(path, "/api/v1/bangumi/") || path == "/api/v1/search" {
 			return http.ProxyFromEnvironment(req)
 		}
 	}
@@ -162,6 +162,22 @@ func (c *Client) ProxyAvailable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.proxyURL != ""
+}
+
+// Cover traffic has its own concurrency limit. Do not reserve API rate-limit
+// slots for images, or retry a proxy-only request through the direct transport.
+func (c *Client) Cover(req *http.Request, mode string) (*http.Response, error) {
+	c.mu.Lock()
+	transport := c.direct
+	if mode == "proxy" {
+		if c.proxyURL == "" {
+			c.mu.Unlock()
+			return nil, fmt.Errorf("蜜柑已指定代理，代理尚未就绪")
+		}
+		transport = c.proxied
+	}
+	c.mu.Unlock()
+	return (&http.Client{Transport: transport}).Do(req)
 }
 
 func (c *Client) Do(ctx context.Context, rawURL string, opt RequestOptions) (*Response, error) {

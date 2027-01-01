@@ -9,10 +9,13 @@
     <el-tabs v-model="tab" class="settings-tabs">
       <el-tab-pane label="常规" name="general">
         <div class="tab-toolbar">
-          <el-button :loading="loading" @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
-          <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
+          <el-button :loading="loading" :disabled="saving" @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
+          <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存设置</el-button>
         </div>
 
+        <el-skeleton v-if="loading" animated :rows="6" />
+        <el-alert v-else-if="!ready" title="暂时无法读取设置，请点击刷新重试" type="error" :closable="false" show-icon />
+        <template v-else>
         <el-alert v-if="!form.save_root" type="warning" :closable="false" show-icon style="margin-bottom:16px"
       title="尚未设置保存根目录"
       description="请先在飞牛应用设置中授权文件夹，然后选择保存根目录。未设置前无法创建订阅。" />
@@ -23,7 +26,7 @@
         <el-form label-width="130px">
           <el-form-item label="保存根目录">
             <el-select v-model="form.save_root" allow-create filterable clearable placeholder="从授权目录中选择" style="width:100%">
-              <el-option v-for="p in authorized" :key="p.path" :label="p.writable ? p.path : `${p.path}（只读）`" :value="p.path" :disabled="!p.writable" />
+              <el-option v-for="p in authorized" :key="p.path" :label="p.writable !== false ? p.path : `${p.path}（只读）`" :value="p.path" :disabled="p.writable === false" />
             </el-select>
             <div class="small muted" style="margin-top:4px">目录来自飞牛授权（TRIM_DATA_ACCESSIBLE_PATHS），保存前会做写入测试。</div>
           </el-form-item>
@@ -134,6 +137,7 @@
           <h3 class="section-title">免责声明</h3>
           <p class="summary">本工具为中立的技术辅助工具，不存储或分发任何内容。所有订阅源、下载器与代理均由用户自行配置，用户对内容的合法使用负责。应用只读取公开 RSS、搜索页与元数据接口，不登录任何第三方站点账号。</p>
         </div>
+        </template>
       </el-tab-pane>
 
       <el-tab-pane label="数据源" name="sources" lazy>
@@ -173,7 +177,9 @@ const router = useRouter()
 const tabNames = ['general', 'sources', 'downloaders', 'proxy', 'notifications', 'storage']
 const initialTab = tabNames.includes(String(route.query.tab)) ? String(route.query.tab) : 'general'
 const tab = ref(initialTab)
-const loading = ref(false)
+const loading = ref(true)
+const ready = ref(false)
+let disposed = false
 const saving = ref(false)
 const authorized = ref([])
 const templatePreview = ref('')
@@ -210,14 +216,27 @@ function fillForm(settings) {
 }
 async function load() {
   loading.value = true
+  ready.value = false
   try {
-    const [s, paths] = await Promise.all([api.get('/settings'), api.get('/paths/authorized')])
+    const s = await api.get('/settings')
+    if (disposed) return
+    if (typeof s?.settings?.save_root !== 'string') throw new Error('设置数据不完整，请重新读取')
     fillForm(s.settings)
     store.settings = s.settings
     store.app = s.app
-    authorized.value = paths.paths || []
+    store.status.save_root_set = !!s.settings.save_root
+    authorized.value = (s.authorized_paths || []).map(path => ({ path }))
+    ready.value = true
     preview()
-  } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
+    // A sleeping disk must not prevent showing the saved configuration.
+    api.get('/paths/authorized').then(paths => {
+      if (!disposed) authorized.value = paths.paths || []
+    }).catch(() => {
+      if (!disposed) ElMessage.warning('目录权限检查未完成，保存时会再次验证')
+    })
+  } catch (e) {
+    if (!disposed) ElMessage.error(e.message)
+  } finally { loading.value = false }
 }
 async function preview() {
   try {
@@ -226,6 +245,7 @@ async function preview() {
   } catch { templatePreview.value = '' }
 }
 async function save() {
+  if (!ready.value || loading.value || saving.value) return
   saving.value = true
   try {
     const res = await api.put('/settings', form)
@@ -259,8 +279,11 @@ async function importBackup({ file }) {
     load()
   } catch (e) { ElMessage.error(e.message || '导入失败') }
 }
-onMounted(async () => { if (!store.loaded) await store.refreshGlobal(); load() })
-onBeforeUnmount(() => applyTheme(store.settings?.theme || 'light'))
+onMounted(load)
+onBeforeUnmount(() => {
+  disposed = true
+  applyTheme(store.settings?.theme || 'light')
+})
 </script>
 
 <style scoped>

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -23,11 +21,20 @@ func (a *App) GetAnimeDetail(ctx context.Context, id int64, force bool) (*model.
 		return nil, err
 	}
 	if an.MikanBangumiID > 0 {
-		page, fresh, err := a.fetchMikanPage(ctx, an.MikanBangumiID, force)
+		page, fresh, err := a.readMikanPage(ctx, an.MikanBangumiID, force, true)
 		if err != nil {
 			a.Log.Warnf("mikan page %d: %v", an.MikanBangumiID, err)
 		} else if page != nil {
-			if page.TotalEpisodes > 0 && an.TotalEpisodes == 0 {
+			if page.Summary != "" {
+				an.Summary = page.Summary
+			}
+			if page.OriginalTitle != "" {
+				an.TitleJP = page.OriginalTitle
+			}
+			if page.Kind != "" && (an.Kind == "" || an.Kind == "tv") {
+				an.Kind = page.Kind
+			}
+			if page.TotalEpisodes > 0 && an.TotalEpisodes == 0 && (an.BGMSubjectID == 0 || page.BGMSubjectID == 0 || an.BGMSubjectID == page.BGMSubjectID) {
 				an.TotalEpisodes = page.TotalEpisodes
 				if !fresh {
 					_ = a.DB.SetMissingTotal(an.ID, page.TotalEpisodes)
@@ -81,17 +88,10 @@ func (a *App) GetAnimeDetail(ctx context.Context, id int64, force bool) (*model.
 	// Bangumi is deliberately not fetched synchronously. On the first detail
 	// open only the air date, weekday and total episode count are fetched once
 	// in the background; subsequent opens read the local values.
-	if an.BGMSubjectID > 0 {
+	if an.BGMSubjectID > 0 && (an.TotalEpisodes <= 0 || an.Summary == "" || an.AirStart == "" || force) {
 		if a.scheduleBangumiMetadata(an.ID, force) {
 			an.MetadataPending = true
 		}
-	}
-	if an.CoverFile == "" && an.CoverURL != "" {
-		go func(id int64) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_, _ = a.EnsureCover(ctx, id)
-		}(an.ID)
 	}
 	a.fillSubgroupItems(an)
 	if subs, err := a.DB.ListSubscriptions(); err == nil {
@@ -120,33 +120,62 @@ func (a *App) fillSubgroupItems(an *model.Anime) {
 }
 
 func (a *App) fetchMikanPage(ctx context.Context, mikanID int64, force bool) (*sources.AnimePage, bool, error) {
-	key := fmt.Sprintf("page:%d", mikanID)
-	if !force {
-		if payload, _, _, _, ok := a.DB.CacheGet("mikan_page", key); ok {
+	return a.readMikanPage(ctx, mikanID, force, false)
+}
 
-			var page sources.AnimePage
-			if json.Unmarshal([]byte(payload), &page) == nil && page.ItemsLoaded {
-				return &page, false, nil
-			}
-		}
-	}
+func (a *App) readMikanPage(ctx context.Context, mikanID int64, force, withItems bool) (*sources.AnimePage, bool, error) {
 	adapter, err := a.Adapter("mikan")
 	if err != nil {
 		return nil, false, err
 	}
-	mp, ok := adapter.(sources.AnimePageProvider)
-	if !ok {
-		return nil, false, fmt.Errorf("不支持 Mikan 番组页")
+	m := adapter.(*sources.Mikan)
+	oldKey := fmt.Sprintf("page:%d", mikanID)
+	key := oldKey
+	if !m.LegacyOnly {
+		key = fmt.Sprintf("v1:%s:%d", m.BaseURL, mikanID)
 	}
-	page, err := mp.AnimePage(ctx, mikanID)
-	if err != nil {
-		if payload, _, _, _, ok := a.DB.CacheGet("mikan_page", key); ok {
-			var cached sources.AnimePage
-			if json.Unmarshal([]byte(payload), &cached) == nil {
-				return &cached, false, nil
+	read := func(k string) (*sources.AnimePage, time.Time) {
+		raw, at, _, _, ok := a.DB.CacheGet("mikan_page", k)
+		var p sources.AnimePage
+		if !ok || json.Unmarshal([]byte(raw), &p) != nil || (p.APIID != 0 && p.APIID != mikanID) {
+			return nil, time.Time{}
+		}
+		t, _ := util.ParseTime(at)
+		return &p, t
+	}
+	cached, at := read(key)
+	var page *sources.AnimePage
+	if !force && cached != nil && (m.LegacyOnly || time.Since(at) < 24*time.Hour) {
+		if !withItems || cached.ItemsLoaded {
+			return cached, false, nil
+		}
+		if cached.APIID > 0 {
+			page = cached
+		}
+	}
+	if page == nil {
+		page, err = m.AnimePage(ctx, mikanID)
+		if err != nil {
+			if cached == nil && key != oldKey {
+				cached, _ = read(oldKey)
+			}
+			if cached != nil {
+				return cached, false, nil
+			}
+			return nil, false, err
+		}
+	}
+	if withItems && page.APIID > 0 && !page.ItemsLoaded {
+		if err := m.LoadResources(ctx, page); err != nil {
+			a.Log.Warnf("蜜柑资源加载失败 %d: %v", mikanID, err)
+			if cached != nil && cached.ItemsLoaded {
+				return cached, false, nil
 			}
 		}
-		return nil, false, err
+	}
+	// Refreshing just the count must not erase an already loaded detail view.
+	if !withItems && cached != nil && cached.ItemsLoaded && page.APIID > 0 {
+		return page, true, nil
 	}
 	if b, err := json.Marshal(page); err == nil {
 		_ = a.DB.CachePut("mikan_page", key, string(b), 31536000, "")
@@ -230,7 +259,7 @@ func (a *App) AnimeItems(ctx context.Context, animeID int64, sourceID, subgroup 
 	if err != nil {
 		return nil, err
 	}
-	params := sources.FetchParams{AnimeID: an.ID, MikanID: an.MikanBangumiID, MoeTagID: an.MoeTagID, Title: an.TitleCN, Names: animeNames(an)}
+	params := sources.FetchParams{AllGroups: subgroup == "", AnimeID: an.ID, MikanID: an.MikanBangumiID, MoeTagID: an.MoeTagID, Title: an.TitleCN, Names: animeNames(an)}
 	if subgroup != "" {
 		sgs, _ := a.DB.ListSubgroups(an.ID)
 		for _, sg := range sgs {
@@ -276,21 +305,6 @@ func (a *App) AnimeItems(ctx context.Context, animeID int64, sourceID, subgroup 
 		out = append(out, it)
 	}
 	return out, nil
-}
-
-func (a *App) CoverFile(animeID int64) (string, error) {
-	an, err := a.DB.GetAnime(animeID)
-	if err != nil {
-		return "", err
-	}
-	if an.CoverFile == "" {
-		return "", os.ErrNotExist
-	}
-	p := filepath.Join(a.Cfg.CoverDir, an.CoverFile)
-	if _, err := os.Stat(p); err != nil {
-		return "", err
-	}
-	return p, nil
 }
 
 func animeNames(an *model.Anime) []string {

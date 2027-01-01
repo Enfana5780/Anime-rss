@@ -47,7 +47,13 @@ func (a *App) scheduleBangumiMetadata(animeID int64, force bool) bool {
 		if err != nil || subject == nil || an.BGMSubjectID != subject.ID || an.Status == "archived" {
 			return
 		}
+		// Background enrichment must not silently replace a known season count.
+		previous := an.TotalEpisodes
 		a.applySubject(an, subject)
+		if an.MikanBangumiID > 0 && previous > 0 && previous != an.TotalEpisodes {
+			an.TotalEpisodes = previous
+			a.setSeasonNote(an.ID, "蜜柑与 Bangumi 集数不一致，等待复核")
+		}
 		if err := a.DB.UpdateAnime(an); err != nil {
 			return
 		}
@@ -129,6 +135,7 @@ type seasonPage struct {
 	fresh     bool
 	err       error
 	attempted bool
+	conflict  string
 }
 
 func (a *App) loadSeasonPage(ctx context.Context, id int64, result *seasonPage) {
@@ -139,27 +146,59 @@ func (a *App) loadSeasonPage(ctx context.Context, id int64, result *seasonPage) 
 	result.page, result.fresh, result.err = a.fetchMikanPage(ctx, id, true)
 }
 
-// Only an explicit count on a fresh page for the same Bangumi subject
-// may stand in for an unreachable public API. Unknown counts, stale cached
-// pages, changed totals and unrelated mirrors must never trigger an archive.
-func (a *App) confirmSeason(ctx context.Context, an *model.Anime, result *seasonPage) (*metadata.Subject, error) {
-	bgmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	subject, err := a.Bangumi.ConfirmSubject(bgmCtx, an.BGMSubjectID)
-	cancel()
-	if !metadata.IsNetworkFailure(err) || a.Bangumi.APIBaseURL() != "https://api.bgm.tv" || an.MikanBangumiID <= 0 || an.BGMSubjectID <= 0 || a.DB.GetSetting("mikan_archive_fallback") == "false" {
-		return subject, err
+// A custom mirror may supply display data, but cannot independently
+// authorize archiving. Honor the existing opt-out for Mikan confirmation.
+func (a *App) trustedMikan(an *model.Anime) bool {
+	if an.MikanBangumiID <= 0 || a.DB.GetSetting("mikan_archive_fallback") == "false" {
+		return false
 	}
 	src, e := a.DB.GetSource("mikan")
-	if e != nil || !src.Enabled || strings.TrimRight(src.BaseURL, "/") != "https://mikanani.kas.pub" {
+	if e != nil || !src.Enabled {
+		return false
+	}
+	switch strings.TrimRight(src.BaseURL, "/") {
+	case "https://mikanani.kas.pub", "https://mikanani.me":
+		return true
+	}
+	return false
+}
+
+func (a *App) confirmSeason(ctx context.Context, an *model.Anime, result *seasonPage) (*metadata.Subject, error) {
+	trusted := a.trustedMikan(an)
+	var apiTotal int
+	if trusted && a.DB.GetSetting("mikan_api_v1") != "false" {
+		a.loadSeasonPage(ctx, an.MikanBangumiID, result)
+		p := result.page
+		if result.fresh && p != nil && p.APIID == an.MikanBangumiID {
+			if p.BGMSubjectID > 0 && an.BGMSubjectID > 0 && p.BGMSubjectID != an.BGMSubjectID {
+				result.conflict = "蜜柑与 Bangumi 条目不一致，暂不归档"
+				return nil, fmt.Errorf("%s", result.conflict)
+			}
+			apiTotal = p.TotalEpisodes
+			cached := a.Bangumi.CachedEpisodeCount(an.BGMSubjectID)
+			consistent := (an.TotalEpisodes == 0 || apiTotal == an.TotalEpisodes) && (cached <= 0 || cached == apiTotal)
+			if apiTotal > 0 && consistent && p.BGMSubjectID == an.BGMSubjectID {
+				return &metadata.Subject{ID: an.BGMSubjectID, TotalEpisodes: apiTotal, WeekdayJST: -1, CountOnly: true}, nil
+			}
+		}
+	}
+	if an.BGMSubjectID <= 0 {
+		return nil, fmt.Errorf("缺少 Bangumi 条目关联")
+	}
+	bgmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	subject, err := a.Bangumi.ConfirmSubject(bgmCtx, an.BGMSubjectID)
+	if apiTotal > 0 && (err != nil || subject == nil || subject.TotalEpisodes != apiTotal) {
+		result.conflict = "蜜柑集数与已知数据不一致，暂不归档"
+		return nil, fmt.Errorf("%s", result.conflict)
+	}
+	if !trusted || !metadata.IsNetworkFailure(err) || a.Bangumi.APIBaseURL() != "https://api.bgm.tv" {
 		return subject, err
 	}
 	a.loadSeasonPage(ctx, an.MikanBangumiID, result)
 	page := result.page
 	if !result.fresh || result.err != nil || page == nil || page.BGMSubjectID != an.BGMSubjectID || page.TotalEpisodes <= 0 || (an.TotalEpisodes > 0 && an.TotalEpisodes != page.TotalEpisodes) {
 		return subject, err
-	}
-	if a.Log != nil {
-		a.Log.Infof("Bangumi 网络不可用，蜜柑已实时核对 anime=%d subject=%d total=%d", an.ID, an.BGMSubjectID, page.TotalEpisodes)
 	}
 	return &metadata.Subject{ID: an.BGMSubjectID, TotalEpisodes: page.TotalEpisodes, WeekdayJST: -1, CountOnly: true}, nil
 }
@@ -180,6 +219,9 @@ func (a *App) resolveSeasonTotal(an *model.Anime, mode seasonCheck) bool {
 		}
 	}
 	key := fmt.Sprintf("%d:%d:%d", an.ID, an.MikanBangumiID, ep)
+	if an.MikanBangumiID > 0 && a.DB.GetSetting("mikan_api_v1") != "false" {
+		key = "api:" + key
+	}
 	if mode != onDemand {
 		if _, at, _, ttl, ok := a.DB.CacheGet("season_lookup_v3", key); ok {
 			if t, e := util.ParseTime(at); e == nil && time.Since(t) < time.Duration(ttl)*time.Second {
@@ -201,26 +243,31 @@ func (a *App) resolveSeasonTotal(an *model.Anime, mode seasonCheck) bool {
 	var fresh bool
 	var pageErr error
 	if an.BGMSubjectID == 0 {
-		page, fresh, pageErr = a.fetchMikanPage(ctx, an.MikanBangumiID, false)
-		if pageErr == nil && !fresh && page != nil && page.BGMSubjectID == 0 {
+		page, fresh, pageErr = a.fetchMikanPage(ctx, an.MikanBangumiID, a.DB.GetSetting("mikan_api_v1") != "false")
+		if pageErr == nil && !fresh && page != nil && page.BGMSubjectID == 0 && a.DB.GetSetting("mikan_api_v1") == "false" {
 			page, fresh, pageErr = a.fetchMikanPage(ctx, an.MikanBangumiID, true)
 		}
 		if pageErr != nil || page == nil {
 			return fail("蜜柑"+lookupFailure(pageErr), pageErr, 1800)
 		}
-		if page.BGMSubjectID <= 0 {
+		if page.BGMSubjectID <= 0 && !(fresh && page.APIID == an.MikanBangumiID && page.TotalEpisodes > 0 && a.trustedMikan(an)) {
 			if page.TotalEpisodes > 0 {
 				_ = a.DB.SetMissingTotal(an.ID, page.TotalEpisodes)
 			}
 			return fail("蜜柑详情缺少 Bangumi 链接", nil, 6*3600)
 		}
-		if e := a.DB.SetAnimeBGMID(an.ID, page.BGMSubjectID); e != nil {
-			return fail("Bangumi 条目关联失败", e, 1800)
+		if page.BGMSubjectID > 0 {
+			if e := a.DB.SetAnimeBGMID(an.ID, page.BGMSubjectID); e != nil {
+				return fail("Bangumi 条目关联失败", e, 1800)
+			}
+			an.BGMSubjectID = page.BGMSubjectID
 		}
-		an.BGMSubjectID = page.BGMSubjectID
 	}
-	result := &seasonPage{page: page, fresh: fresh}
+	result := &seasonPage{page: page, fresh: fresh, attempted: page != nil && a.DB.GetSetting("mikan_api_v1") != "false"}
 	subject, err := a.confirmSeason(ctx, an, result)
+	if result.conflict != "" {
+		return fail(result.conflict, err, 1800)
+	}
 	page, fresh = result.page, result.fresh
 	if err != nil || subject == nil || subject.ID != an.BGMSubjectID || subject.TotalEpisodes <= 0 {
 		// A stale or unverifiable number is display-only.
@@ -261,7 +308,7 @@ func (a *App) resolveSeasonTotal(an *model.Anime, mode seasonCheck) bool {
 		return fail(note, err, 1800)
 	}
 	current, err := a.DB.GetAnime(an.ID)
-	if err != nil || current.Status == "archived" || current.BGMSubjectID != an.BGMSubjectID || current.TotalEpisodes != an.TotalEpisodes {
+	if err != nil || current.Status == "archived" || current.BGMSubjectID != an.BGMSubjectID || current.MikanBangumiID != an.MikanBangumiID || current.TotalEpisodes != an.TotalEpisodes {
 		return false
 	}
 	if subject.CountOnly {
@@ -341,7 +388,12 @@ func (a *App) reconcileSeason(animeID int64, current *model.DownloadRecord, mode
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 		defer cancel()
-		subject, err := a.confirmSeason(ctx, an, &seasonPage{})
+		result := &seasonPage{}
+		subject, err := a.confirmSeason(ctx, an, result)
+		if result.conflict != "" {
+			a.setSeasonNote(an.ID, result.conflict)
+			return false
+		}
 		if err != nil || subject == nil || subject.ID != an.BGMSubjectID || subject.TotalEpisodes <= 0 {
 			a.setSeasonNote(an.ID, "Bangumi "+lookupFailure(err)+"，待复核")
 			if a.Log != nil {

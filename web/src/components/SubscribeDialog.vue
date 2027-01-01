@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="visible" width="720px" title="订阅设置" append-to-body destroy-on-close>
-    <el-alert v-if="!store.status.save_root_set" type="warning" :closable="false" show-icon style="margin-bottom:14px">
+    <el-alert v-if="store.status.save_root_set === false" type="warning" :closable="false" show-icon style="margin-bottom:14px">
       尚未设置保存根目录，请先在「设置」中完成目录授权与选择。
     </el-alert>
     <el-form label-width="104px" label-position="right">
@@ -233,6 +233,11 @@ async function previewTemplate() {
 }
 
 async function submit() {
+  if (store.status.save_root_set == null) await store.refreshGlobal()
+  if (store.status.save_root_set == null) {
+    ElMessage.warning('无法读取保存目录，请稍后重试')
+    return
+  }
   if (!store.status.save_root_set) {
     ElMessage.warning('请先在设置中设置保存根目录')
     return

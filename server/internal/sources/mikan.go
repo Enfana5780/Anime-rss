@@ -3,6 +3,7 @@ package sources
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -18,9 +19,10 @@ import (
 )
 
 type Mikan struct {
-	BaseURL   string
-	Client    *httpclient.Client
-	ProxyMode string
+	LegacyOnly bool
+	BaseURL    string
+	Client     *httpclient.Client
+	ProxyMode  string
 }
 
 func (m *Mikan) ID() string { return "mikan" }
@@ -33,12 +35,21 @@ func (m *Mikan) Health(ctx context.Context) error {
 var styleURL = regexp.MustCompile(`url\(['"]?([^'")]+)`)
 
 func (m *Mikan) WeekTable(ctx context.Context, year int, season string) ([]WeekAnime, error) {
+	if !m.LegacyOnly {
+		if items, err := m.apiWeek(ctx, year, season); err == nil {
+			return items, nil
+		}
+	}
 	u := fmt.Sprintf("%s/Home/BangumiCoverFlowByDayOfWeek?year=%d&seasonStr=%s", strings.TrimRight(m.BaseURL, "/"), year, url.QueryEscape(season))
 	resp, err := m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 30 * time.Second})
 	if err != nil {
 		return nil, err
 	}
-	return ParseMikanWeek(resp.Body, m.BaseURL)
+	items, err := ParseMikanWeek(resp.Body, m.BaseURL)
+	if err == nil && len(items) == 0 {
+		return nil, fmt.Errorf("蜜柑周表为空")
+	}
+	return items, err
 }
 
 func ParseMikanWeek(body []byte, baseURL string) ([]WeekAnime, error) {
@@ -49,7 +60,7 @@ func ParseMikanWeek(body []byte, baseURL string) ([]WeekAnime, error) {
 	var out []WeekAnime
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && hasClass(n, "sk-bangumi") {
+		if n.Type == html.ElementNode && (hasClass(n, "sk-bangumi") || (hasClass(n, "yz-dow") && attr(n, "data-dayofweek") != "")) {
 			dayStr := attr(n, "data-dayofweek")
 			day, _ := strconv.Atoi(dayStr)
 			kind := "tv"
@@ -65,8 +76,11 @@ func ParseMikanWeek(body []byte, baseURL string) ([]WeekAnime, error) {
 					return x.Type == html.ElementNode && attr(x, "data-bangumiid") != ""
 				})
 				a := findFirst(li, func(x *html.Node) bool {
-					return x.Type == html.ElementNode && x.Data == "a" && hasClass(x, "an-text")
+					return x.Type == html.ElementNode && x.Data == "a" && (hasClass(x, "an-text") || hasClass(x, "yz-card__title"))
 				})
+				if attr(li, "data-bangumiid") != "" {
+					span = li
+				}
 				if span == nil || a == nil {
 					continue
 				}
@@ -80,8 +94,12 @@ func ParseMikanWeek(body []byte, baseURL string) ([]WeekAnime, error) {
 				}
 				title = cleanMikanTitle(title)
 				cover := resolveURL(baseURL, attr(span, "data-src"))
+				if cover == "" {
+					image := findFirst(li, func(x *html.Node) bool { return x.Type == html.ElementNode && x.Data == "img" })
+					cover = resolveURL(baseURL, attr(image, "src"))
+				}
 				dateText := ""
-				if d := findFirst(li, func(x *html.Node) bool { return hasClass(x, "date-text") }); d != nil {
+				if d := findFirst(li, func(x *html.Node) bool { return hasClass(x, "date-text") || hasClass(x, "yz-card__date") }); d != nil {
 					dateText = strings.TrimSpace(textContent(d))
 				}
 				out = append(out, WeekAnime{MikanID: id, Title: title, CoverURL: cover, DateText: dateText, Weekday: day, Kind: kind})
@@ -97,20 +115,50 @@ func ParseMikanWeek(body []byte, baseURL string) ([]WeekAnime, error) {
 }
 
 func (m *Mikan) AnimePage(ctx context.Context, mikanID int64) (*AnimePage, error) {
+	if !m.LegacyOnly {
+		if detail, err := m.PublicDetail(ctx, mikanID); err == nil {
+			return detail, nil
+		}
+	}
+	return m.htmlPage(ctx, mikanID)
+}
+
+func (m *Mikan) htmlPage(ctx context.Context, mikanID int64) (*AnimePage, error) {
 	u := fmt.Sprintf("%s/Home/Bangumi/%d", strings.TrimRight(m.BaseURL, "/"), mikanID)
 	resp, err := m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 30 * time.Second})
 	if err != nil {
 		return nil, err
 	}
-	return ParseMikanAnimePage(resp.Body, m.BaseURL)
+	return parseMikanDetail(resp.Body, m.BaseURL, mikanID)
 }
 
 func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
+	return parseMikanDetail(body, baseURL, 0)
+}
+
+func parseMikanDetail(body []byte, baseURL string, expected int64) (*AnimePage, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	p := &AnimePage{WeekdayJST: -1}
+	// The redesigned site embeds the same metadata next to its HTML table.
+	// Keep the origin as HTML so it does not bypass the API confirmation rules.
+	if node := findFirst(doc, func(x *html.Node) bool {
+		return x.Data == "script" && attr(x, "id") == "mikan-data" && attr(x, "type") == "application/json"
+	}); node != nil {
+		var a apiAnime
+		if json.Unmarshal([]byte(textContent(node)), &a) == nil && a.ID > 0 {
+			if expected > 0 && a.ID != expected {
+				return nil, fmt.Errorf("蜜柑网页番组编号不一致")
+			}
+			if meta, e := a.detail(a.ID, baseURL); e == nil {
+				p = meta
+				p.APIID = 0
+				p.Subgroups = nil
+			}
+		}
+	}
 	if n := findFirst(doc, func(x *html.Node) bool { return hasClass(x, "bangumi-title") }); n != nil {
 		p.Title = cleanMikanTitle(strings.TrimSpace(textContent(n)))
 	}
@@ -148,40 +196,27 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 	// An icon-only link or a translated link label is still a valid mapping.
 	// Never infer a subject from a title or a generic /subject/ link.
 	for _, link := range findNodes(doc, func(n *html.Node) bool { return n.Type == html.ElementNode && n.Data == "a" }) {
-		u, err := url.Parse(strings.TrimSpace(attr(link, "href")))
-		if err != nil {
+		id := subjectID(attr(link, "href"))
+		if id == 0 {
 			continue
 		}
-		switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
-		case "bgm.tv", "bangumi.tv", "chii.in":
-			raw, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/subject/")
-			if !ok {
-				continue
-			}
-			id, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || id <= 0 {
-				continue
-			}
-			if p.BGMSubjectID != 0 && p.BGMSubjectID != id {
-				p.BGMSubjectID = 0
-				break
-			}
-			p.BGMSubjectID = id
-		default:
-			continue
-		}
-		if p.BGMSubjectID == 0 {
+		if p.BGMSubjectID != 0 && p.BGMSubjectID != id {
+			p.BGMSubjectID = 0
 			break
 		}
+		p.BGMSubjectID = id
 	}
 	// Subgroup blocks: #bangumi-m-<subgroupid>
 	for _, n := range findNodes(doc, func(x *html.Node) bool {
-		return x.Type == html.ElementNode && x.Data == "div" && strings.HasPrefix(attr(x, "id"), "bangumi-m-")
+		return x.Type == html.ElementNode && ((x.Data == "div" && strings.HasPrefix(attr(x, "id"), "bangumi-m-")) || (hasClass(x, "yz-gsec") && attr(x, "data-subtitle-group-id") != ""))
 	}) {
 		subID := strings.TrimPrefix(attr(n, "id"), "bangumi-m-")
+		if v := attr(n, "data-subtitle-group-id"); v != "" {
+			subID = v
+		}
 		var name, groupID, latest string
 		if a := findFirst(n, func(x *html.Node) bool {
-			return x.Type == html.ElementNode && x.Data == "a" && hasClass(x, "title")
+			return x.Type == html.ElementNode && ((x.Data == "a" && hasClass(x, "title")) || hasClass(x, "yz-gsec__title"))
 		}); a != nil {
 			name = strings.TrimSpace(textContent(a))
 		}
@@ -196,7 +231,7 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 		blockKey := titleparser.NormalizeName(name)
 		var items []model.RSSItem
 		for _, itemNode := range findNodes(n, func(x *html.Node) bool {
-			return x.Type == html.ElementNode && x.Data == "div" && hasClass(x, "m-bangumi-item")
+			return x.Type == html.ElementNode && ((x.Data == "div" && hasClass(x, "m-bangumi-item")) || (x.Data == "tr" && hasClass(x, "js-episode")))
 		}) {
 			a := findFirst(itemNode, func(x *html.Node) bool {
 				return x.Type == html.ElementNode && x.Data == "a" && strings.Contains(attr(x, "href"), "/Home/Episode/")
@@ -220,7 +255,7 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 				torrentHref = resolveURL(baseURL, attr(tA, "href"))
 			}
 			dateText := ""
-			if d := findFirst(itemNode, func(x *html.Node) bool { return hasClass(x, "date") }); d != nil {
+			if d := findFirst(itemNode, func(x *html.Node) bool { return hasClass(x, "date") || hasClass(x, "yz-table__time") }); d != nil {
 				dateText = strings.TrimSpace(textContent(d))
 			}
 			pub := parseMikanPageDate(dateText)
@@ -237,6 +272,9 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 		}
 		if name == "" || subID == "" {
 			continue
+		}
+		if latest == "" && len(items) > 0 {
+			latest = apiDate(items[0].PublishedAtCST)
 		}
 		p.ItemsLoaded = true
 		p.Subgroups = append(p.Subgroups, SubgroupInfo{
@@ -264,6 +302,9 @@ func ParseMikanAnimePage(body []byte, baseURL string) (*AnimePage, error) {
 			name := strings.TrimSpace(textContent(a))
 			p.Subgroups = append(p.Subgroups, SubgroupInfo{SubgroupID: mm[1], Name: name, Key: titleparser.NormalizeName(name)})
 		}
+	}
+	if p.Title == "" && p.TotalEpisodes == 0 && p.BGMSubjectID == 0 && len(p.Subgroups) == 0 {
+		return nil, fmt.Errorf("蜜柑网页没有番组信息")
 	}
 	return p, nil
 }
@@ -324,6 +365,12 @@ func (m *Mikan) FetchItems(ctx context.Context, p FetchParams) ([]model.RSSItem,
 	if p.MikanID == 0 {
 		return nil, fmt.Errorf("Mikan 订阅缺少番组 ID")
 	}
+	if !m.LegacyOnly && (len(p.Subgroups) > 0 || p.AllGroups) {
+		if items, err := m.apiResources(ctx, p.MikanID, "", p.Subgroups); err == nil {
+			_ = add(items, nil)
+			return all, nil
+		}
+	}
 	if len(p.Subgroups) == 0 {
 		return nil, fmt.Errorf("请至少选择一个字幕组")
 	}
@@ -361,6 +408,11 @@ func (m *Mikan) FetchItems(ctx context.Context, p FetchParams) ([]model.RSSItem,
 }
 
 func (m *Mikan) SearchHome(ctx context.Context, keyword string) ([]model.RSSItem, error) {
+	if !m.LegacyOnly {
+		if items, err := m.apiResources(ctx, 0, keyword, nil); err == nil {
+			return items, nil
+		}
+	}
 	u := fmt.Sprintf("%s/Home/Search?searchstr=%s", strings.TrimRight(m.BaseURL, "/"), url.QueryEscape(keyword))
 	resp, err := m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 45 * time.Second})
 	if err != nil {
@@ -373,7 +425,7 @@ func (m *Mikan) SearchHome(ctx context.Context, keyword string) ([]model.RSSItem
 	var out []model.RSSItem
 	seen := map[string]bool{}
 	for _, row := range findNodes(doc, func(x *html.Node) bool {
-		return x.Type == html.ElementNode && x.Data == "div" && hasClass(x, "m-search-item")
+		return x.Type == html.ElementNode && ((x.Data == "div" && hasClass(x, "m-search-item")) || (x.Data == "tr" && hasClass(x, "js-episode")))
 	}) {
 		a := findFirst(row, func(x *html.Node) bool {
 			return x.Type == html.ElementNode && x.Data == "a" && strings.Contains(attr(x, "href"), "/Home/Episode/")
@@ -395,7 +447,7 @@ func (m *Mikan) SearchHome(ctx context.Context, keyword string) ([]model.RSSItem
 			continue
 		}
 		dateText := ""
-		if d := findFirst(row, func(x *html.Node) bool { return hasClass(x, "date") }); d != nil {
+		if d := findFirst(row, func(x *html.Node) bool { return hasClass(x, "date") || hasClass(x, "yz-table__time") }); d != nil {
 			dateText = strings.TrimSpace(textContent(d))
 		}
 		parsed := titleparser.Parse(rawTitle)
@@ -417,6 +469,11 @@ func (m *Mikan) SearchHome(ctx context.Context, keyword string) ([]model.RSSItem
 }
 
 func (m *Mikan) Search(ctx context.Context, keyword string) ([]model.RSSItem, error) {
+	if !m.LegacyOnly {
+		if items, err := m.apiResources(ctx, 0, keyword, nil); err == nil {
+			return items, nil
+		}
+	}
 	u := fmt.Sprintf("%s/RSS/Search?searchstr=%s", strings.TrimRight(m.BaseURL, "/"), url.QueryEscape(keyword))
 	resp, err := m.Client.Do(ctx, u, httpclient.RequestOptions{SourceID: "mikan", ProxyMode: m.ProxyMode, Timeout: 20 * time.Second})
 	if err != nil {

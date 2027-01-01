@@ -70,6 +70,10 @@
       <el-tab-pane label="信息源" name="metadata">
         <div class="panel panel-pad" style="max-width:760px">
           <el-form label-width="120px">
+            <el-form-item label="蜜柑 API v1">
+              <el-switch v-model="metadata.mikan.api_v1" />
+              <div class="small muted" style="width:100%">优先通过公共接口获取周表、详情、资源和搜索结果。接口不可用时自动使用网页和 RSS。关闭后沿用旧版方式。</div>
+            </el-form-item>
             <el-form-item label="Bangumi API">
               <el-input v-model="metadata.bangumi.base_url" />
             </el-form-item>
@@ -83,7 +87,7 @@
             </el-form-item>
             <el-form-item label="蜜柑复核">
               <el-switch v-model="metadata.mikan.archive_fallback" />
-              <div class="small muted">Bangumi 官方站点连接失败时，允许用默认蜜柑源的实时详情页复核。条目和总集数必须匹配，末集下载完成后才会归档。</div>
+              <div class="small muted" style="width:100%">允许用蜜柑官方站点的实时总集数复核完结。启用 API v1 后优先查蜜柑，集数不明时查 Bangumi。关闭此项后由 Bangumi 确认。</div>
             </el-form-item>
             <el-form-item label="User-Agent">
               <el-input v-model="metadata.bangumi.user_agent" />
@@ -125,7 +129,7 @@ const saving = ref(false)
 const testing = ref('')
 const sources = ref([])
 const searchSources = ref([])
-const metadata = reactive({ bangumi: { base_url: '', user_agent: '', proxy_mode: 'auto' }, mikan: { archive_fallback: true }, tmdb: {}, priority: '' })
+const metadata = reactive({ bangumi: { base_url: '', user_agent: '', proxy_mode: 'auto' }, mikan: { api_v1: true, archive_fallback: true }, tmdb: {}, priority: '' })
 const healthText = { ok: '正常', degraded: '降级', unknown: '未知' }
 const mirrorVisible = ref(false)
 const mirrorText = ref('')

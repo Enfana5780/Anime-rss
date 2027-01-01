@@ -39,7 +39,8 @@ type feedEntry struct {
 // database IDs, applying offsets, checking disk or filtering.
 func (a *App) readFeed(ctx context.Context, adapter sources.Adapter, p sources.FetchParams) ([]model.RSSItem, error) {
 	id := adapter.ID()
-	raw, _ := json.Marshal([]any{id, a.SourceBase(id), p})
+	mikan, _ := adapter.(*sources.Mikan)
+	raw, _ := json.Marshal([]any{id, a.SourceBase(id), mikan != nil && !mikan.LegacyOnly, p})
 	key := string(raw)
 	a.feedMu.Lock()
 	if a.feeds == nil {
@@ -144,7 +145,7 @@ func (a *App) fetchFeeds(ctx context.Context, sub *model.Subscription, an *model
 			continue
 		}
 		requests := []sources.FetchParams{params}
-		if id == "mikan" && params.Keyword == "" && len(params.Subgroups) > 0 {
+		if m, ok := adapter.(*sources.Mikan); ok && m.LegacyOnly && params.Keyword == "" && len(params.Subgroups) > 0 {
 			requests = nil
 			for _, sg := range params.Subgroups {
 				if sg.SubgroupID == "" {

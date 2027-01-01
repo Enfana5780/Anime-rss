@@ -586,7 +586,7 @@ func (db *DB) seed() error {
 		"site_request_interval": "2",
 		"last_health_check":     "",
 		"bangumi_api_base":      "https://api.bgm.tv",
-		"bangumi_user_agent":    "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)",
+		"bangumi_user_agent":    "AnimeRSS/0.5.1 (+https://github.com/Enfana5780/anime-rss)",
 		"geox_url":              "",
 		"postprocess_enabled":   "false",
 		"rename_mode":           "pn",
@@ -602,7 +602,7 @@ func (db *DB) seed() error {
 		"notify_style":          "template",
 		"notify_template":       "",
 	}
-	if _, err := db.SQL.Exec("UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value IN (?,?,?,?)", defaults["bangumi_user_agent"], "AnimeRSS/0.4.20 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.19 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.17 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
+	if _, err := db.SQL.Exec("UPDATE settings SET value=? WHERE key='bangumi_user_agent' AND value IN (?,?,?,?,?,?)", defaults["bangumi_user_agent"], "AnimeRSS/0.5.0 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.21 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.20 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.19 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.18 (+https://github.com/Enfana5780/anime-rss)", "AnimeRSS/0.4.17 (+https://github.com/Enfana5780/anime-rss)"); err != nil {
 		return err
 	}
 	for k, v := range defaults {

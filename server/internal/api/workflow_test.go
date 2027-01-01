@@ -38,16 +38,19 @@ func TestApplicationWorkflow(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	if !strings.Contains(call("GET", Prefix+"/metadata-sources", "", 200), `"api_v1":true`) {
+		t.Fatal("missing public API default")
+	}
 	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"bad"}}`, 400)
-	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"proxy"},"mikan":{"archive_fallback":false}}`, 200)
+	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"proxy"},"mikan":{"api_v1":false,"archive_fallback":false}}`, 200)
 	meta := call("GET", Prefix+"/metadata-sources", "", 200)
-	if !strings.Contains(meta, `"proxy_mode":"proxy"`) || !strings.Contains(meta, `"archive_fallback":false`) || app.DB.GetSetting("bangumi_proxy_mode") != "proxy" {
+	if !strings.Contains(meta, `"api_v1":false`) || !strings.Contains(meta, `"proxy_mode":"proxy"`) || !strings.Contains(meta, `"archive_fallback":false`) || app.DB.GetSetting("bangumi_proxy_mode") != "proxy" {
 		t.Fatal(meta)
 	}
 	if probe := call("POST", Prefix+"/metadata-sources/bangumi/test", "{}", 200); !strings.Contains(probe, "代理不可用") {
 		t.Fatal(probe)
 	}
-	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"auto"},"mikan":{"archive_fallback":true}}`, 200)
+	call("PUT", Prefix+"/metadata-sources", `{"bangumi":{"proxy_mode":"auto"},"mikan":{"api_v1":true,"archive_fallback":true}}`, 200)
 	if call("GET", UIPrefix+"subscriptions", "", 200) != "ui" {
 		t.Fatal("missing SPA fallback")
 	}

@@ -43,6 +43,17 @@ func automationApp(t *testing.T, f fixtureTransport) *App {
 	c.SetInterval(0)
 	return &App{DB: d, Log: log, Client: c, Bangumi: metadata.NewBangumi("https://fixture.invalid", c, d, log), checking: map[int64]bool{}}
 }
+
+// Exercise the rollback switch with the original HTML and RSS fixtures.
+func legacyMikanApp(t *testing.T, f fixtureTransport) *App {
+	t.Helper()
+	a := automationApp(t, f)
+	if err := a.DB.SetSetting("mikan_api_v1", "false"); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func addFeed(t *testing.T, a *App, policy string, latest bool) int64 {
 	t.Helper()
 	id, err := a.DB.CreateSubscription(&model.Subscription{Title: "Show", Mode: "custom_url", SourceID: "custom", Params: map[string]any{"url": "https://example.invalid/rss"}, Filters: model.Filters{LatestOnly: latest, Resolutions: []string{"1080p"}}, Enabled: true, BackfillPolicy: policy, SaveTemplate: "${title}"})
@@ -181,7 +192,7 @@ func TestFinaleRequiresCompletionAndConfirmation(t *testing.T) {
 }
 func TestPriorityStopsRequests(t *testing.T) {
 	calls := 0
-	a := automationApp(t, func(req *http.Request) string {
+	a := legacyMikanApp(t, func(req *http.Request) string {
 		calls++
 		if req.URL.Query().Get("subgroupid") != "1" {
 			t.Error("unexpected fallback", req.URL)

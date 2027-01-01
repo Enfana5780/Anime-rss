@@ -29,7 +29,7 @@
     <el-container class="content">
       <el-main class="main">
         <el-alert
-          v-if="store.loaded && !store.status.save_root_set"
+          v-if="store.status.save_root_set === false"
           class="setup-alert"
           type="warning"
           :closable="false"

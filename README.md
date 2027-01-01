@@ -7,13 +7,19 @@
   ![go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)
   ![vue](https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vue.js&logoColor=white)
   ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
-  ![version](https://img.shields.io/badge/version-0.4.21-0ea5e9?style=flat-square)
+  ![version](https://img.shields.io/badge/version-0.5.1-0ea5e9?style=flat-square)
   [![GitHub](https://img.shields.io/badge/GitHub-Anime--rss-181717?style=flat-square&logo=github)](https://github.com/Enfana5780/Anime-rss)
 </div>
 
 Anime RSS（中文名：番剧订阅）是一个运行在飞牛 fnOS 上的新番订阅工具。它从 Mikan 获取当季周表和番组详情，按字幕组或关键词建立订阅，自动检查新集，并把种子直接推送到 qBittorrent、qBittorrent Enhanced Edition、Transmission 或 aria2。
 
 > 本工具为中立的技术辅助工具，不存储或分发任何内容。订阅源、下载器与代理均由用户自行配置，用户对内容的合法使用负责。
+
+## 蜜柑公共接口
+
+默认优先通过 [Public API v1](https://mikanani.kas.pub/api/v1/docs) 获取季度周表、番组详情、资源列表及搜索结果。沿用当前蜜柑站点地址、代理和本地订阅，不需要账号或 Token。单组订阅按字幕组编号查询，多组订阅按番组分页获取后在本地筛选。接口异常时自动回退到网页或 RSS。可在「设置 → 数据源 → 信息源」关闭「蜜柑 API v1」。
+
+启用「蜜柑复核」时，下载完成后可使用官方站点的实时详情核对总集数。返回 0 或缺少总集数时查询 Bangumi，不用资源数量推断完结。条目或集数存在冲突时保留订阅。关闭「蜜柑复核」后，蜜柑来源的订阅需经 Bangumi 确认才能自动归档。
 
 ## 界面预览
 

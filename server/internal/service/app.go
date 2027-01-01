@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,10 +41,12 @@ type App struct {
 	Paths   *Paths
 	Bangumi *metadata.Bangumi
 
-	limiterMu sync.RWMutex
-	limiter   *rateLimiter
-	coverHTTP *http.Client
-	coverSem  chan struct{}
+	limiterMu    sync.RWMutex
+	limiter      *rateLimiter
+	proxyStartup chan struct{}
+	coverMu      sync.Mutex
+	coverLoads   map[int64]*coverLoad
+	coverSem     chan struct{}
 
 	feedMu       sync.Mutex
 	feeds        map[string]*feedEntry
@@ -113,7 +116,7 @@ func New(cfg Config, log *util.Logger) (*App, error) {
 		DB: dbh, Cfg: cfg, Log: log, Client: client, Cipher: cipher,
 		Paths:           &Paths{DB: dbh},
 		limiter:         newRateLimiter(settings.TorrentRatePerMin),
-		coverHTTP:       &http.Client{Timeout: 30 * time.Second},
+		coverLoads:      make(map[int64]*coverLoad),
 		coverSem:        make(chan struct{}, 4),
 		weekCache:       map[string]weekCacheEntry{},
 		checking:        map[int64]bool{},
@@ -138,6 +141,10 @@ func New(cfg Config, log *util.Logger) (*App, error) {
 }
 
 func (a *App) StartBackground() {
+	if a.DB.GetSetting("proxy_enabled") == "true" && a.Proxy.SubscriptionURL() != "" && a.Proxy.BinaryPath() != "" {
+		a.proxyStartup = make(chan struct{})
+		go a.startProxy()
+	}
 	a.repairLearnedWindows(time.Now().In(util.CST))
 	go a.pollLoop()
 	go a.completionLoop()
@@ -149,22 +156,60 @@ func (a *App) StartBackground() {
 		a.refreshSubscriptionsMetadata()
 		a.checkFish()
 	}()
-	if a.DB.GetSetting("proxy_enabled") == "true" && a.Proxy.SubscriptionURL() != "" && a.Proxy.BinaryPath() != "" {
-		go func() {
-			time.Sleep(2 * time.Second)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := a.Proxy.Start(ctx); err != nil {
-				a.Log.Warnf("mihomo autostart failed: %v", err)
-			} else {
-				a.SyncProxyClient()
-			}
-		}()
+
+}
+
+// Starting the process does not mean its mixed port is ready. Only requests
+// that use the proxy need to wait. Local settings and cached pages stay usable.
+func (a *App) startProxy() {
+	defer close(a.proxyStartup)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if err := a.Proxy.Start(ctx); err != nil {
+		a.Log.Warnf("mihomo autostart failed: %v", err)
+		return
+	}
+	u, err := url.Parse(a.Proxy.RunningURL())
+	if err != nil || u.Host == "" {
+		return
+	}
+	defer a.SyncProxyClient()
+	dialer := net.Dialer{Timeout: 250 * time.Millisecond}
+	for {
+		if conn, err := dialer.DialContext(ctx, "tcp", u.Host); err == nil {
+			conn.Close()
+			return
+		}
+		select {
+		case <-a.stopCh:
+			return
+		case <-ctx.Done():
+			a.Log.Warnf("Mihomo 启动后代理端口尚未就绪")
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (a *App) waitProxyStartup(ctx context.Context, mode string) error {
+	if mode != "proxy" || a.proxyStartup == nil || a.Client.ProxyAvailable() {
+		return nil
+	}
+	select {
+	case <-a.proxyStartup:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.stopCh:
+		return context.Canceled
 	}
 }
 
 func (a *App) Close() {
 	a.stopOnce.Do(func() { close(a.stopCh) })
+	if a.proxyStartup != nil {
+		<-a.proxyStartup
+	}
 	_ = a.Proxy.Stop()
 	_ = a.DB.Close()
 }
@@ -344,7 +389,7 @@ func (a *App) Adapter(sourceID string) (sources.Adapter, error) {
 	}
 	switch src.ID {
 	case "mikan":
-		return &sources.Mikan{BaseURL: src.BaseURL, Client: a.Client, ProxyMode: src.ProxyMode}, nil
+		return &sources.Mikan{LegacyOnly: a.DB.GetSetting("mikan_api_v1") == "false", BaseURL: src.BaseURL, Client: a.Client, ProxyMode: src.ProxyMode}, nil
 	case "bangumi_moe":
 		return &sources.BangumiMoe{BaseURL: src.BaseURL, Client: a.Client, ProxyMode: src.ProxyMode}, nil
 	default:
@@ -466,7 +511,7 @@ func (a *App) Status() map[string]any {
 	return map[string]any{
 		"app":           "番剧订阅",
 		"appname":       "animerss",
-		"version":       "0.4.21",
+		"version":       "0.5.1",
 		"maintainer":    "Enfana5780",
 		"license":       "MIT",
 		"save_root_set": settings.SaveRoot != "",

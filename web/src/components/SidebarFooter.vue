@@ -3,7 +3,7 @@
     <div class="foot-row">
       <el-tooltip :content="saveText" placement="right">
         <button
-          v-if="store.loaded"
+          v-if="store.status.save_root_set != null"
           type="button"
           class="foot-status"
           :class="saveRootSet ? 'ok' : 'warn'"
@@ -20,7 +20,7 @@
       </el-tooltip>
     </div>
     <div class="foot-meta">
-      <span v-if="!collapsed" class="foot-version">v{{ store.app.version || '0.4.21' }}</span>
+      <span v-if="!collapsed" class="foot-version">v{{ store.app.version || '0.5.1' }}</span>
       <el-tooltip content="GitHub 仓库" placement="right">
         <a
           class="github-link"
@@ -40,6 +40,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { store } from '../store'
 
@@ -59,8 +60,10 @@ async function refresh() {
   refreshing.value = true
   try {
     await store.refreshGlobal()
+    if (!store.loaded) ElMessage.warning('部分信息未能刷新，已保留上次读取的设置')
+    else ElMessage.success('全局状态已刷新')
   } finally {
-    window.location.reload()
+    refreshing.value = false
   }
 }
 </script>

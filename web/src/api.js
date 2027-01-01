@@ -23,8 +23,31 @@ async function request(path, options = {}) {
   return data
 }
 
+// Bound reads including response bodies. Leave write operations independent
+// so a long download or import isn't reported as cancelled midway.
+const pendingReads = new Map()
+function get(path) {
+  const local = ['/status', '/settings', '/templates', '/downloaders', '/paths/authorized'].includes(path)
+  const season = path.startsWith('/season?')
+  const share = season || local
+  if (share && pendingReads.has(path)) return pendingReads.get(path)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), local ? 10000 : season ? 22000 : 75000)
+  const promise = request(path, { signal: controller.signal })
+    .catch(err => {
+      if (controller.signal.aborted) throw new Error('读取超时，请稍后刷新')
+      throw err
+    })
+    .finally(() => {
+      clearTimeout(timer)
+      if (share) pendingReads.delete(path)
+    })
+  if (share) pendingReads.set(path, promise)
+  return promise
+}
+
 export const api = {
-  get: (p) => request(p),
+  get,
   post: (p, body) => request(p, { method: 'POST', body }),
   put: (p, body) => request(p, { method: 'PUT', body }),
   del: (p) => request(p, { method: 'DELETE' }),

@@ -10,8 +10,7 @@
     <div v-loading="loading">
       <div v-if="anime" class="detail-grid">
         <div>
-          <img v-if="!coverFailed" :src="coverURL(anime.id)" class="poster" @error="coverFailed = true" />
-          <div v-else class="poster cover-fallback" style="display:grid;place-items:center;font-size:42px">{{ title.slice(0,1) }}</div>
+          <CoverImage class="poster" :id="anime.id" :title="title" />
           <div class="detail-meta" style="margin-top:14px">
             <div v-if="anime.title_jp"><b>日文名：</b>{{ anime.title_jp }}</div>
             <div v-if="anime.air_start"><b>放送开始：</b>{{ anime.air_start }}</div>
@@ -125,7 +124,8 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, coverURL, formatSize, formatTime, statusText } from '../api'
+import CoverImage from './CoverImage.vue'
+import { api, formatSize, formatTime, statusText } from '../api'
 import SubscribeDialog from './SubscribeDialog.vue'
 
 const props = defineProps({
@@ -140,7 +140,6 @@ const anime = ref(null)
 const loading = ref(false)
 const loaded = ref(false)
 const refreshing = ref(false)
-const coverFailed = ref(false)
 const subgroups = ref([])
 const items = ref([])
 const subgroup = ref('')
@@ -186,7 +185,6 @@ async function load() {
   refreshing.value = false
   loading.value = true
   loaded.value = false
-  coverFailed.value = false
   cancelMetaPoll()
   try {
     const result = await api.get(`/anime/${props.animeId}`)

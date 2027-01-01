@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"os"
 	"strconv"
@@ -190,12 +189,7 @@ func (s *Server) animeItems(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
-	p, err := s.App.CoverFile(id)
-	if err != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		defer cancel()
-		p, err = s.App.EnsureCover(ctx, id)
-	}
+	p, err := s.App.EnsureCover(r.Context(), id)
 	if err != nil {
 		writeError(w, 404, "cover_not_found", "封面获取失败", err.Error())
 		return

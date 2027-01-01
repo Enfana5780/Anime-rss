@@ -100,11 +100,6 @@ func (a *App) CreateAnimeFromBGM(ctx context.Context, bgmID int64) (*model.Anime
 		return nil, err
 	}
 	an.ID = id
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = a.EnsureCover(ctx, id)
-	}()
 	return an, nil
 }
 
@@ -122,11 +117,12 @@ func (a *App) CreateAnimeFromMikan(ctx context.Context, mikanID int64) (*model.A
 		Kind:           kindFromPlatform("", page.Title),
 		Title:          page.Title,
 		TitleCN:        page.Title,
-		WeekdayJST:     page.WeekdayJST,
-		AirStart:       page.AirStart,
-		OfficialSite:   page.OfficialSite,
-		CoverURL:       page.CoverURL,
-		Status:         "airing",
+		TitleJP:        page.OriginalTitle, Summary: page.Summary,
+		WeekdayJST:   page.WeekdayJST,
+		AirStart:     page.AirStart,
+		OfficialSite: page.OfficialSite,
+		CoverURL:     page.CoverURL,
+		Status:       "airing",
 	}
 	if page.BGMSubjectID > 0 {
 		if existing, err := a.DB.GetAnimeByBGM(page.BGMSubjectID); err == nil {
@@ -313,7 +309,7 @@ func (a *App) SearchMikan(ctx context.Context, keyword string) (*MikanSearchResp
 	if keyword == "" {
 		return nil, fmt.Errorf("请输入检索关键词")
 	}
-	key := "home:" + keyword
+	key := "home:" + a.SourceBase("mikan") + ":" + a.DB.GetSetting("mikan_api_v1") + ":" + keyword
 	a.searchMu.Lock()
 	if c, ok := a.searchCache[key]; ok && time.Since(c.At) < 15*time.Minute {
 		items := append([]model.RSSItem(nil), c.Items...)
